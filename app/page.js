@@ -69,7 +69,15 @@ function playSimpleSe(type, muted) {
     gain.connect(ctx.destination);
     const now = ctx.currentTime;
 
-    if (type === 'get') {
+    if (type === 'windup') {
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(160, now);
+      osc.frequency.exponentialRampToValueAtTime(520, now + 0.26);
+      gain.gain.setValueAtTime(0.18, now);
+      gain.gain.exponentialRampToValueAtTime(0.01, now + 0.28);
+      osc.start(now);
+      osc.stop(now + 0.29);
+    } else if (type === 'get') {
       osc.type = 'triangle';
       osc.frequency.setValueAtTime(523, now);
       osc.frequency.setValueAtTime(659, now + 0.08);
@@ -114,7 +122,6 @@ export default function FlamenkoGame() {
   const [battleMode, setBattleMode] = useState('single');
   const [selectedHand, setSelectedHand] = useState([]);
 
-  // 先攻後攻決定（相手メンコの絵＋表裏アニメーション付き）
   const [turnDecideType, setTurnDecideType] = useState('rps');
   const [rouletteSpinning, setRouletteSpinning] = useState(false);
   const [rouletteDisplay, setRouletteDisplay] = useState('？');
@@ -129,10 +136,15 @@ export default function FlamenkoGame() {
   const [gachaResult, setGachaResult] = useState(null);
   const [getBanner, setGetBanner] = useState(null);
 
-  // Canvas & バトル進行
+  // Canvas & アニメーション参照
   const canvasRef = useRef(null);
   const shakeRef = useRef(0);
+  const flashAlphaRef = useRef(0);
+  const hitStopRef = useRef(0);
   const onomatopoeiaRef = useRef(null);
+  const slamAnimRef = useRef(null); // 叩きつけ前の振り上げ〜降下アニメーション
+  const particlesRef = useRef([]); // 花びら・火花パーティクル
+  const floatingLabelsRef = useRef([]); // GET!などの浮遊テキスト
   const piecesRef = useRef([]);
   const effectsRef = useRef([]);
   const intruderSpawnedRef = useRef(false);
@@ -146,9 +158,9 @@ export default function FlamenkoGame() {
     aimY: 155,
     gaugeVal: 50,
     gaugeDir: 1,
-    playerQueue: [], // プレイヤーの残り手札ID（長さ＝残り打撃回数。奪った札は切替で上書き可能）
-    cpuQueue: [], // CPUの残り打撃回数分の手札ID
-    capturedByPlayer: [], // 奪って確保したメンコID一覧
+    playerQueue: [],
+    cpuQueue: [],
+    capturedByPlayer: [],
     capturedByCpu: [],
     resultSummary: null,
   });
@@ -271,7 +283,6 @@ export default function FlamenkoGame() {
     setSelectedHand(selectedHand.filter((_, i) => i !== index));
   };
 
-  // 先攻・後攻決定画面へ進む（相手の持ちメンコからランダムor最弱をルーレット絵にセット）
   const proceedToTurnDecide = () => {
     const minReq = battleMode === 'single' ? 1 : 2;
     if (selectedHand.length < minReq) return;
@@ -279,7 +290,6 @@ export default function FlamenkoGame() {
     const rival = CPU_RIVALS.find((r) => r.id === selectedRivalId) || CPU_RIVALS[0];
     const poolIds = activeStoryStage ? activeStoryStage.enemyDeck : rival.deck;
     const poolMenkos = poolIds.map((id) => MENKO_LIST.find((m) => m.id === id)).filter(Boolean);
-    // 複数ある場合は最弱またはランダムから選出
     const sorted = [...poolMenkos].sort((a, b) => a.power - b.power);
     const pickedEnemyMenko =
       Math.random() < 0.5 && sorted.length > 0
@@ -387,18 +397,36 @@ export default function FlamenkoGame() {
     }, 60);
   };
 
-  // 打撃ランク算出（タイミング精度ベース：真芯ならNメンコでも高ランクが出る）
   const calcSlamRank = (accuracyRatio, menko) => {
     const rawScore = accuracyRatio * 9 + (menko.power / 150) * 1.2;
     const idx = Math.max(0, Math.min(9, Math.round(rawScore) - 1));
     return SLAM_RANKS[idx];
   };
 
-  // メンコ叩きつけ実行（会心の一撃＆2回目グラグラ蓄積システム搭載）
+  // 花びら・火花パーティクル生成
+  const spawnImpactParticles = (x, y, count = 20, isRose = true) => {
+    for (let i = 0; i < count; i++) {
+      const ang = (Math.PI * 2 * i) / count + Math.random() * 0.4;
+      const spd = 2.2 + Math.random() * 5.2;
+      particlesRef.current.push({
+        x,
+        y,
+        vx: Math.cos(ang) * spd,
+        vy: Math.sin(ang) * spd - 1.5,
+        rot: Math.random() * Math.PI * 2,
+        vrot: (Math.random() - 0.5) * 0.25,
+        color: isRose && i % 2 === 0 ? '#e11d48' : i % 3 === 0 ? '#facc15' : '#fb923c',
+        isPetal: isRose && i % 2 === 0,
+        size: 4 + Math.random() * 4,
+        alpha: 1.0,
+      });
+    }
+  };
+
+  // メンコ叩きつけ着弾処理（スイングアニメーション完了後に呼ばれる）
   const executeSlam = useCallback(
     (attackerOwner, menko, targetX, targetY, accuracyRatio, isCumulative) => {
       const rankObj = calcSlamRank(accuracyRatio, menko);
-      // 真芯（accuracyRatio >= 0.90）の時は42%の確率で「会心の一撃」発生！
       const isCritical = accuracyRatio >= 0.90 && Math.random() < 0.42;
 
       playSlamSe(rankObj, isCritical, muted);
@@ -406,7 +434,12 @@ export default function FlamenkoGame() {
         setTimeout(() => playSimpleSe('castanet', muted), 80);
       }
 
+      // 着弾の瞬間の閃光フラッシュ＆ヒットストップ＆画面揺れ
+      flashAlphaRef.current = isCritical ? 0.72 : rankObj.lv >= 7 ? 0.45 : 0.22;
+      hitStopRef.current = isCritical ? 5 : rankObj.lv >= 7 ? 3 : 1;
       shakeRef.current = isCritical ? 32 : rankObj.shake;
+      spawnImpactParticles(targetX, targetY, isCritical ? 28 : 14 + rankObj.lv, menko.rose || isCritical);
+
       onomatopoeiaRef.current = {
         text: isCritical ? '💥会心！バチコーンッ！！' : rankObj.text,
         color: isCritical ? '#fef08a' : rankObj.color,
@@ -454,7 +487,6 @@ export default function FlamenkoGame() {
             critMult *
             (0.45 + proximity);
 
-          // 累積グラグラ度（looseness: 0〜0.75）に応じて防御力が低下（2回目・3回目で返りやすい）
           const looseness = p.looseness || 0;
           const effectiveDefense =
             p.menko.weight * (1 + p.menko.skill.bonusWeight) * Math.max(0.25, 1 - looseness);
@@ -467,9 +499,16 @@ export default function FlamenkoGame() {
           if (attackForce >= effectiveDefense * 0.85 || (isCritical && proximity > 0.3)) {
             p.flipped = true;
             p.flipProgress = 0.05;
+            p.vy -= 2.8; // 裏返った瞬間にフワッと宙に浮き上がる！
             newlyFlippedMenkos.push(p.menko);
+            floatingLabelsRef.current.push({
+              x: p.x,
+              y: p.y - 16,
+              text: attackerOwner === 'player' ? '✨GET!!✨' : '💀奪われた!',
+              color: attackerOwner === 'player' ? '#16a34a' : '#dc2626',
+              alpha: 1.0,
+            });
           } else {
-            // 1発で返らなくても風圧を当てれば「グラグラ蓄積」し、次の打撃で返りやすくなる！
             p.looseness = Math.min(0.75, looseness + 0.32 + rankObj.lv * 0.02);
             p.angle += (Math.random() > 0.5 ? 1 : -1) * 0.25;
             wobbledCount += 1;
@@ -499,7 +538,28 @@ export default function FlamenkoGame() {
     [muted, activeStoryStage]
   );
 
-  // 奪ったメンコを次の打撃札として切り替える（総打撃回数は増やさない）
+  // 叩きつけ前の振り上げ〜降下スイングアニメーション再生
+  const triggerWindupAndSlam = useCallback(
+    (attackerOwner, menko, targetX, targetY, onImpactCallback) => {
+      playSimpleSe('windup', muted);
+      slamAnimRef.current = {
+        owner: attackerOwner,
+        menko,
+        startX: attackerOwner === 'player' ? 170 : 170,
+        startY: attackerOwner === 'player' ? 275 : 25,
+        targetX,
+        targetY,
+        progress: 0, // 0 -> 1 (前半0.45で振り上げ巨大化、後半0.55で叩きつけ降下)
+      };
+
+      setTimeout(() => {
+        slamAnimRef.current = null;
+        onImpactCallback();
+      }, 360);
+    },
+    [muted]
+  );
+
   const switchNextHandToCaptured = (capturedMenkoId) => {
     if (battleState.turn !== 'player' || battleState.playerQueue.length === 0) return;
     playSimpleSe('castanet', muted);
@@ -513,7 +573,6 @@ export default function FlamenkoGame() {
     }));
   };
 
-  // 試合終了＆リアル精算
   const concludeMatch = useCallback(
     (finalCapturedByPlayer, finalCapturedByCpu, isVictory) => {
       const rival = CPU_RIVALS.find((r) => r.id === selectedRivalId) || CPU_RIVALS[0];
@@ -595,7 +654,7 @@ export default function FlamenkoGame() {
     [selectedRivalId, inventory, coins, wins, clearedStages, activeStoryStage, saveProgress, muted, battleMode]
   );
 
-  // CPUの1手実行ロジック
+  // CPUの1手実行ロジック（振り上げアニメーション付き）
   const runCpuTurn = useCallback(
     (isCum, currentPlayerQueue, currentCpuQueue, currentCapPly, currentCapCpu) => {
       setBattleState((prev) => ({
@@ -638,7 +697,6 @@ export default function FlamenkoGame() {
           }
         }
 
-        // 場にプレイヤーの標的が無い（累積で空になった）場合は自分の先頭札を1枚場に出す
         let playerTargets = piecesRef.current.filter((p) => p.owner === 'player' && !p.flipped);
         if (isCum && playerTargets.length === 0 && currentPlayerQueue.length > 0) {
           const subPlyMenko = MENKO_LIST.find((m) => m.id === currentPlayerQueue[0]) || MENKO_LIST[0];
@@ -665,127 +723,120 @@ export default function FlamenkoGame() {
             ? playerTargets[Math.floor(Math.random() * playerTargets.length)]
             : { x: 170, y: 170 };
 
-        const jitterX = (Math.random() - 0.5) * 34;
-        const jitterY = (Math.random() - 0.5) * 34;
-        const cpuSlam = executeSlam(
-          'cpu',
-          cpuAttackMenko,
-          target.x + jitterX,
-          target.y + jitterY,
-          rival.aiAccuracy,
-          isCum
-        );
+        const aimX = target.x + (Math.random() - 0.5) * 34;
+        const aimY = target.y + (Math.random() - 0.5) * 34;
 
-        const cpuFlippedIds = cpuSlam.newlyFlippedMenkos.map((m) => m.id);
-        const nextCapturedByCpu = [...currentCapCpu, ...cpuFlippedIds];
+        triggerWindupAndSlam('cpu', cpuAttackMenko, aimX, aimY, () => {
+          const cpuSlam = executeSlam('cpu', cpuAttackMenko, aimX, aimY, rival.aiAccuracy, isCum);
 
-        setTimeout(() => {
-          if (!isCum) {
-            piecesRef.current = piecesRef.current.filter((p) => p.owner === 'cpu');
-          } else {
-            piecesRef.current = piecesRef.current.filter((p) => !p.flipped);
-          }
-        }, 650);
+          const cpuFlippedIds = cpuSlam.newlyFlippedMenkos.map((m) => m.id);
+          const nextCapturedByCpu = [...currentCapCpu, ...cpuFlippedIds];
 
-        setBattleState((prev) => ({
-          ...prev,
-          cpuQueue: nextCpuQueue,
-          capturedByCpu: nextCapturedByCpu,
-          message:
-            cpuFlippedIds.length > 0
-              ? `相手の${cpuSlam.rankObj.text} ${cpuFlippedIds.length}枚奪われた！`
-              : cpuSlam.wobbledCount > 0
-              ? `相手の${cpuSlam.rankObj.text} 耐えたがグラグラになった！`
-              : `相手の${cpuSlam.rankObj.text} ビクともせえへん！`,
-        }));
+          setTimeout(() => {
+            if (!isCum) {
+              piecesRef.current = piecesRef.current.filter((p) => p.owner === 'cpu');
+            } else {
+              piecesRef.current = piecesRef.current.filter((p) => !p.flipped);
+            }
+          }, 800);
 
-        setTimeout(() => {
-          if (!isCum && cpuFlippedIds.length > 0) {
-            concludeMatch(currentCapPly, nextCapturedByCpu, false);
-            return;
-          }
+          setBattleState((prev) => ({
+            ...prev,
+            cpuQueue: nextCpuQueue,
+            capturedByCpu: nextCapturedByCpu,
+            message:
+              cpuFlippedIds.length > 0
+                ? `相手の${cpuSlam.rankObj.text} ${cpuFlippedIds.length}枚奪われた！`
+                : cpuSlam.wobbledCount > 0
+                ? `相手の${cpuSlam.rankObj.text} 耐えたがグラグラになった！`
+                : `相手の${cpuSlam.rankObj.text} ビクともせえへん！`,
+          }));
 
-          // 累積バトル：お互いの手札回数をすべて打ち終えたら最終決着！
-          if (isCum && currentPlayerQueue.length === 0 && nextCpuQueue.length === 0) {
-            const plyRemainOnField = piecesRef.current.filter((p) => p.owner === 'player' && !p.flipped).length;
-            const cpuRemainOnField = piecesRef.current.filter((p) => p.owner === 'cpu' && !p.flipped).length;
-            const isWin =
-              currentCapPly.length > nextCapturedByCpu.length ||
-              (currentCapPly.length === nextCapturedByCpu.length && plyRemainOnField >= cpuRemainOnField);
-            concludeMatch(currentCapPly, nextCapturedByCpu, isWin);
-            return;
-          }
+          setTimeout(() => {
+            if (!isCum && cpuFlippedIds.length > 0) {
+              concludeMatch(currentCapPly, nextCapturedByCpu, false);
+              return;
+            }
 
-          // 場に相手のメンコが0枚なら補充してプレイヤーのターンへ
-          const cpuOnFieldNow = piecesRef.current.filter((p) => p.owner === 'cpu' && !p.flipped).length;
-          if (isCum && cpuOnFieldNow === 0 && currentPlayerQueue.length > 0) {
-            const subId = nextCpuQueue.length > 0 ? nextCpuQueue[0] : rival.deck[0];
-            const subM = MENKO_LIST.find((m) => m.id === subId) || MENKO_LIST[0];
-            piecesRef.current.push({
-              uid: `cpu_refill_${Date.now()}`,
-              menko: subM,
-              owner: 'cpu',
-              x: 170,
-              y: 145,
-              vx: 0,
-              vy: 0,
-              radius: 27,
-              angle: 0,
-              flipped: false,
-              flipProgress: 0,
-              looseness: 0,
-            });
-          }
+            if (isCum && currentPlayerQueue.length === 0 && nextCpuQueue.length === 0) {
+              const plyRemainOnField = piecesRef.current.filter((p) => p.owner === 'player' && !p.flipped).length;
+              const cpuRemainOnField = piecesRef.current.filter((p) => p.owner === 'cpu' && !p.flipped).length;
+              const isWin =
+                currentCapPly.length > nextCapturedByCpu.length ||
+                (currentCapPly.length === nextCapturedByCpu.length && plyRemainOnField >= cpuRemainOnField);
+              concludeMatch(currentCapPly, nextCapturedByCpu, isWin);
+              return;
+            }
 
-          if (
-            activeStoryStage &&
-            !intruderSpawnedRef.current &&
-            activeStoryStage.intruderId &&
-            (activeStoryStage.gimmick === 'intruder' ||
-              activeStoryStage.gimmick === 'wobble_intruder' ||
-              activeStoryStage.gimmick === 'high_wind_intruder')
-          ) {
-            intruderSpawnedRef.current = true;
-            const intrMenko = MENKO_LIST.find((m) => m.id === activeStoryStage.intruderId);
-            if (intrMenko) {
+            const cpuOnFieldNow = piecesRef.current.filter((p) => p.owner === 'cpu' && !p.flipped).length;
+            if (isCum && cpuOnFieldNow === 0 && currentPlayerQueue.length > 0) {
+              const subId = nextCpuQueue.length > 0 ? nextCpuQueue[0] : rival.deck[0];
+              const subM = MENKO_LIST.find((m) => m.id === subId) || MENKO_LIST[0];
               piecesRef.current.push({
-                uid: `intruder_${Date.now()}`,
-                menko: intrMenko,
+                uid: `cpu_refill_${Date.now()}`,
+                menko: subM,
                 owner: 'cpu',
-                x: 220,
-                y: 120,
+                x: 170,
+                y: 145,
                 vx: 0,
                 vy: 0,
-                radius: 28,
-                angle: 0.25,
+                radius: 27,
+                angle: 0,
                 flipped: false,
                 flipProgress: 0,
                 looseness: 0,
               });
-              playSimpleSe('get', muted);
-              setBattleState((prev) => ({
-                ...prev,
-                turn: 'player',
-                message: `⚡野良レア「${intrMenko.name}」がフラッと乱入！返して奪え！`,
-              }));
-              return;
             }
-          }
 
-          setBattleState((prev) => ({
-            ...prev,
-            turn: 'player',
-            message: isCum
-              ? `お前のターン！（残り打撃 ${currentPlayerQueue.length}回）`
-              : 'お前のターンや！狙いをつけて叩きつけろ！',
-          }));
-        }, 1100);
-      }, 850);
+            if (
+              activeStoryStage &&
+              !intruderSpawnedRef.current &&
+              activeStoryStage.intruderId &&
+              (activeStoryStage.gimmick === 'intruder' ||
+                activeStoryStage.gimmick === 'wobble_intruder' ||
+                activeStoryStage.gimmick === 'high_wind_intruder')
+            ) {
+              intruderSpawnedRef.current = true;
+              const intrMenko = MENKO_LIST.find((m) => m.id === activeStoryStage.intruderId);
+              if (intrMenko) {
+                piecesRef.current.push({
+                  uid: `intruder_${Date.now()}`,
+                  menko: intrMenko,
+                  owner: 'cpu',
+                  x: 220,
+                  y: 120,
+                  vx: 0,
+                  vy: 0,
+                  radius: 28,
+                  angle: 0.25,
+                  flipped: false,
+                  flipProgress: 0,
+                  looseness: 0,
+                });
+                playSimpleSe('get', muted);
+                setBattleState((prev) => ({
+                  ...prev,
+                  turn: 'player',
+                  message: `⚡野良レア「${intrMenko.name}」がフラッと乱入！返して奪え！`,
+                }));
+                return;
+              }
+            }
+
+            setBattleState((prev) => ({
+              ...prev,
+              turn: 'player',
+              message: isCum
+                ? `お前のターン！（残り打撃 ${currentPlayerQueue.length}回）`
+                : 'お前のターンや！狙いをつけて叩きつけろ！',
+            }));
+          }, 1150);
+        });
+      }, 650);
     },
-    [selectedRivalId, executeSlam, concludeMatch, activeStoryStage, muted]
+    [selectedRivalId, triggerWindupAndSlam, executeSlam, concludeMatch, activeStoryStage, muted]
   );
 
-  // 先攻後攻確定後にバトル開始
   const launchBattleWithTurn = (firstTurn) => {
     const rival = CPU_RIVALS.find((r) => r.id === selectedRivalId) || CPU_RIVALS[0];
     const initialPieces = [];
@@ -810,11 +861,10 @@ export default function FlamenkoGame() {
         looseness: 0,
       });
     } else {
-      // 累積バトル：お互い同じ回数（selectedHand.length回）打てるようにセット
       const fullEnemyDeck = [...enemyPool, ...rival.deck, ...enemyPool].slice(0, selectedHand.length);
       const fieldCount = Math.min(2, fullEnemyDeck.length);
       const onField = fullEnemyDeck.slice(0, fieldCount);
-      cpuRemainingQueue = fullEnemyDeck; // 相手もselectedHand.length回打つ
+      cpuRemainingQueue = fullEnemyDeck;
 
       onField.forEach((mId, idx) => {
         const menko = MENKO_LIST.find((m) => m.id === mId) || MENKO_LIST[0];
@@ -838,7 +888,10 @@ export default function FlamenkoGame() {
 
     piecesRef.current = initialPieces;
     effectsRef.current = [];
+    particlesRef.current = [];
+    floatingLabelsRef.current = [];
     onomatopoeiaRef.current = null;
+    slamAnimRef.current = null;
     intruderSpawnedRef.current = false;
     wobblePhaseRef.current = 0;
     setGetBanner(null);
@@ -886,7 +939,7 @@ export default function FlamenkoGame() {
     return () => clearInterval(timer);
   }, [screen, battleState.turn]);
 
-  // プレイヤーが「叩きつける！」を押した時
+  // プレイヤーが「叩きつける！」を押した時（振り上げスイング → 着弾インパクト）
   const handlePlayerSlam = () => {
     if (battleState.turn !== 'player' || battleState.playerQueue.length === 0) return;
 
@@ -903,89 +956,93 @@ export default function FlamenkoGame() {
     const actualAimX = isWobble
       ? Math.max(45, Math.min(295, battleState.aimX + Math.sin(wobblePhaseRef.current) * 32))
       : battleState.aimX;
+    const actualAimY = battleState.aimY;
 
-    const { rankObj, isCritical, newlyFlippedMenkos, wobbledCount } = executeSlam(
-      'player',
-      menko,
-      actualAimX,
-      battleState.aimY,
-      accuracy,
-      isCum
-    );
-
-    const flippedIds = newlyFlippedMenkos.map((m) => m.id);
-    // 累積バトルでは残り打撃回数を1消費（無限増殖させない）
-    const nextPlayerQueue = isCum ? battleState.playerQueue.slice(1) : [...battleState.playerQueue];
-    const nextCapturedByPlayer = [...battleState.capturedByPlayer, ...flippedIds];
-
-    setTimeout(() => {
-      piecesRef.current = piecesRef.current.filter((p) => !p.flipped);
-    }, 650);
-
-    const hitPrefix = isCritical ? '💥会心の一撃！！' : rankObj.text;
     setBattleState((prev) => ({
       ...prev,
       turn: 'animating',
-      playerQueue: nextPlayerQueue,
-      capturedByPlayer: nextCapturedByPlayer,
-      message:
-        flippedIds.length > 0
-          ? `${hitPrefix} ${flippedIds.length}枚ひっくり返してゲットだぜ！`
-          : wobbledCount > 0
-          ? `${hitPrefix} 浮き上がった！「グラグラ！」次で返せるぞ！`
-          : `${hitPrefix} 重くてビクともせえへん！`,
+      message: 'オーレ！！渾身の振りかぶり…！！',
     }));
 
-    setTimeout(() => {
-      const cpuOnFieldCount = piecesRef.current.filter((p) => p.owner === 'cpu' && !p.flipped).length;
+    triggerWindupAndSlam('player', menko, actualAimX, actualAimY, () => {
+      const { rankObj, isCritical, newlyFlippedMenkos, wobbledCount } = executeSlam(
+        'player',
+        menko,
+        actualAimX,
+        actualAimY,
+        accuracy,
+        isCum
+      );
 
-      // 1枚タイマンは相手を返した瞬間に即勝利
-      if (!isCum && cpuOnFieldCount === 0) {
-        concludeMatch(nextCapturedByPlayer, battleState.capturedByCpu, true);
-        return;
-      }
+      const flippedIds = newlyFlippedMenkos.map((m) => m.id);
+      const nextPlayerQueue = isCum ? battleState.playerQueue.slice(1) : [...battleState.playerQueue];
+      const nextCapturedByPlayer = [...battleState.capturedByPlayer, ...flippedIds];
 
-      // 累積バトル：お互いの打撃回数が0になったら決着
-      if (isCum && nextPlayerQueue.length === 0 && battleState.cpuQueue.length === 0) {
-        const plyRemainOnField = piecesRef.current.filter((p) => p.owner === 'player' && !p.flipped).length;
-        const cpuRemainOnField = piecesRef.current.filter((p) => p.owner === 'cpu' && !p.flipped).length;
-        const isWin =
-          nextCapturedByPlayer.length > battleState.capturedByCpu.length ||
-          (nextCapturedByPlayer.length === battleState.capturedByCpu.length && plyRemainOnField >= cpuRemainOnField);
-        concludeMatch(nextCapturedByPlayer, battleState.capturedByCpu, isWin);
-        return;
-      }
+      setTimeout(() => {
+        piecesRef.current = piecesRef.current.filter((p) => !p.flipped);
+      }, 800);
 
-      // 累積バトルで場が空になった場合は相手が補充して続行（先攻即終了を防止）
-      if (isCum && cpuOnFieldCount === 0) {
-        const rival = CPU_RIVALS.find((r) => r.id === selectedRivalId) || CPU_RIVALS[0];
-        const enemyPool = activeStoryStage ? activeStoryStage.enemyDeck : rival.deck;
-        const refillId =
-          battleState.cpuQueue.length > 0
-            ? battleState.cpuQueue[0]
-            : enemyPool[Math.floor(Math.random() * enemyPool.length)];
-        const refillMenko = MENKO_LIST.find((m) => m.id === refillId) || MENKO_LIST[0];
-        piecesRef.current.push({
-          uid: `cpu_sub_${Date.now()}`,
-          menko: refillMenko,
-          owner: 'cpu',
-          x: 170,
-          y: 145,
-          vx: 0,
-          vy: 0,
-          radius: 27,
-          angle: 0,
-          flipped: false,
-          flipProgress: 0,
-          looseness: 0,
-        });
-      }
+      const hitPrefix = isCritical ? '💥会心の一撃！！' : rankObj.text;
+      setBattleState((prev) => ({
+        ...prev,
+        playerQueue: nextPlayerQueue,
+        capturedByPlayer: nextCapturedByPlayer,
+        message:
+          flippedIds.length > 0
+            ? `${hitPrefix} ${flippedIds.length}枚ひっくり返してゲットだぜ！`
+            : wobbledCount > 0
+            ? `${hitPrefix} 浮き上がった！「グラグラ！」次で返せるぞ！`
+            : `${hitPrefix} 重くてビクともせえへん！`,
+      }));
 
-      runCpuTurn(isCum, nextPlayerQueue, battleState.cpuQueue, nextCapturedByPlayer, battleState.capturedByCpu);
-    }, 1250);
+      setTimeout(() => {
+        const cpuOnFieldCount = piecesRef.current.filter((p) => p.owner === 'cpu' && !p.flipped).length;
+
+        if (!isCum && cpuOnFieldCount === 0) {
+          concludeMatch(nextCapturedByPlayer, battleState.capturedByCpu, true);
+          return;
+        }
+
+        if (isCum && nextPlayerQueue.length === 0 && battleState.cpuQueue.length === 0) {
+          const plyRemainOnField = piecesRef.current.filter((p) => p.owner === 'player' && !p.flipped).length;
+          const cpuRemainOnField = piecesRef.current.filter((p) => p.owner === 'cpu' && !p.flipped).length;
+          const isWin =
+            nextCapturedByPlayer.length > battleState.capturedByCpu.length ||
+            (nextCapturedByPlayer.length === battleState.capturedByCpu.length && plyRemainOnField >= cpuRemainOnField);
+          concludeMatch(nextCapturedByPlayer, battleState.capturedByCpu, isWin);
+          return;
+        }
+
+        if (isCum && cpuOnFieldCount === 0) {
+          const rival = CPU_RIVALS.find((r) => r.id === selectedRivalId) || CPU_RIVALS[0];
+          const enemyPool = activeStoryStage ? activeStoryStage.enemyDeck : rival.deck;
+          const refillId =
+            battleState.cpuQueue.length > 0
+              ? battleState.cpuQueue[0]
+              : enemyPool[Math.floor(Math.random() * enemyPool.length)];
+          const refillMenko = MENKO_LIST.find((m) => m.id === refillId) || MENKO_LIST[0];
+          piecesRef.current.push({
+            uid: `cpu_sub_${Date.now()}`,
+            menko: refillMenko,
+            owner: 'cpu',
+            x: 170,
+            y: 145,
+            vx: 0,
+            vy: 0,
+            radius: 27,
+            angle: 0,
+            flipped: false,
+            flipProgress: 0,
+            looseness: 0,
+          });
+        }
+
+        runCpuTurn(isCum, nextPlayerQueue, battleState.cpuQueue, nextCapturedByPlayer, battleState.capturedByCpu);
+      }, 1250);
+    });
   };
 
-  // Canvasアニメーションループ（「グラグラ！」状態表示込み）
+  // Canvasアニメーションループ（振り上げ・着弾閃光・バラ吹雪・裏返り宙舞い）
   useEffect(() => {
     if (screen !== 'battle') return;
     const canvas = canvasRef.current;
@@ -996,6 +1053,12 @@ export default function FlamenkoGame() {
       const W = canvas.width;
       const H = canvas.height;
       wobblePhaseRef.current += 0.08;
+
+      if (hitStopRef.current > 0) {
+        hitStopRef.current -= 1;
+        animFrameRef.current = requestAnimationFrame(render);
+        return;
+      }
 
       ctx.save();
       if (shakeRef.current > 0.3) {
@@ -1022,6 +1085,7 @@ export default function FlamenkoGame() {
       ctx.arc(W / 2, H / 2, 72, 0, Math.PI * 2);
       ctx.stroke();
 
+      // 盤上のメンコ描画＆ひっくり返り回転アニメーション
       piecesRef.current.forEach((p) => {
         p.x += p.vx;
         p.y += p.vy;
@@ -1038,19 +1102,29 @@ export default function FlamenkoGame() {
         if (p.y < 34) { p.y = 34; p.vy *= -0.5; }
         if (p.y > H - 34) { p.y = H - 34; p.vy *= -0.5; }
 
-        if (p.flipped && p.flipProgress < 1) {
-          p.flipProgress = Math.min(1, p.flipProgress + 0.08);
+        if (p.flipped) {
+          p.flipProgress = Math.min(1, p.flipProgress + 0.065);
+          p.angle += 0.18;
         }
 
-        // グラグラ蓄積中は小刻みに震える描画
         const drawPiece =
           !p.flipped && (p.looseness || 0) > 0
             ? { ...p, x: p.x + Math.sin(wobblePhaseRef.current * 4) * 2.2 }
             : p;
 
-        drawMenkoCanvas(ctx, drawPiece);
+        // 裏返り中はジャンプ拡大＋横回転スケールで裏返る動きを表現
+        ctx.save();
+        if (p.flipped) {
+          const jumpScale = 1 + Math.sin(p.flipProgress * Math.PI) * 0.45;
+          const flipWidthScale = Math.max(0.15, Math.abs(Math.cos(p.flipProgress * Math.PI)));
+          ctx.translate(drawPiece.x, drawPiece.y - Math.sin(p.flipProgress * Math.PI) * 18);
+          ctx.scale(flipWidthScale * jumpScale, jumpScale);
+          drawMenkoCanvas(ctx, { ...drawPiece, x: 0, y: 0 });
+        } else {
+          drawMenkoCanvas(ctx, drawPiece);
+        }
+        ctx.restore();
 
-        // グラグラ状態バッジ表示
         if (!p.flipped && (p.looseness || 0) > 0) {
           ctx.save();
           ctx.fillStyle = '#dc2626';
@@ -1061,6 +1135,72 @@ export default function FlamenkoGame() {
         }
       });
 
+      // 叩きつけ前：振り上げ〜急降下スイングアニメーション
+      if (slamAnimRef.current) {
+        const sa = slamAnimRef.current;
+        sa.progress = Math.min(1, sa.progress + 0.055);
+        let curX = sa.targetX;
+        let curY = sa.targetY;
+        let scale = 1.0;
+        let rot = 0;
+
+        if (sa.progress < 0.45) {
+          // 前半：大きく振り上げて巨大化（タメ演出）
+          const t = sa.progress / 0.45;
+          const easeOut = 1 - Math.pow(1 - t, 2);
+          curX = sa.startX + (sa.targetX - sa.startX) * 0.35 * easeOut;
+          curY = sa.startY + (sa.owner === 'player' ? -135 : 55) * easeOut;
+          scale = 1.0 + 0.95 * easeOut;
+          rot = (sa.owner === 'player' ? -0.35 : 0.35) * easeOut;
+        } else {
+          // 後半：ターゲットへ向けて一気に叩きつけ急降下！
+          const t = (sa.progress - 0.45) / 0.55;
+          const easeIn = t * t;
+          const peakX = sa.startX + (sa.targetX - sa.startX) * 0.35;
+          const peakY = sa.startY + (sa.owner === 'player' ? -135 : 55);
+          curX = peakX + (sa.targetX - peakX) * easeIn;
+          curY = peakY + (sa.targetY - peakY) * easeIn;
+          scale = 1.95 - 0.9 * easeIn;
+          rot = (sa.owner === 'player' ? -0.35 : 0.35) * (1 - easeIn);
+        }
+
+        // 地面の影（近づくほど濃く小さくなる）
+        ctx.save();
+        ctx.fillStyle = `rgba(15, 23, 42, ${0.15 + sa.progress * 0.3})`;
+        ctx.beginPath();
+        ctx.ellipse(sa.targetX, sa.targetY + 8, 34 * scale, 16 * scale, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+
+        // 振り下ろし軌道ライン
+        if (sa.progress >= 0.45) {
+          ctx.save();
+          ctx.strokeStyle = 'rgba(239, 68, 68, 0.45)';
+          ctx.lineWidth = 14;
+          ctx.lineCap = 'round';
+          ctx.beginPath();
+          ctx.moveTo(curX, curY - 35);
+          ctx.lineTo(curX, curY);
+          ctx.stroke();
+          ctx.restore();
+        }
+
+        // 巨大な手持ちメンコ本体
+        ctx.save();
+        ctx.translate(curX, curY);
+        ctx.scale(scale, scale);
+        drawMenkoCanvas(ctx, {
+          menko: sa.menko,
+          x: 0,
+          y: 0,
+          radius: 30,
+          angle: rot,
+          flipped: false,
+        });
+        ctx.restore();
+      }
+
+      // 衝撃波リング
       effectsRef.current = effectsRef.current.filter((ef) => ef.alpha > 0.03);
       effectsRef.current.forEach((ef) => {
         ef.r += (ef.maxR - ef.r) * 0.24;
@@ -1086,6 +1226,50 @@ export default function FlamenkoGame() {
         ctx.restore();
       });
 
+      // 花びら・火花パーティクル
+      particlesRef.current = particlesRef.current.filter((pt) => pt.alpha > 0.04);
+      particlesRef.current.forEach((pt) => {
+        pt.x += pt.vx;
+        pt.y += pt.vy;
+        pt.vy += 0.14;
+        pt.rot += pt.vrot;
+        pt.alpha *= 0.94;
+
+        ctx.save();
+        ctx.globalAlpha = pt.alpha;
+        ctx.translate(pt.x, pt.y);
+        ctx.rotate(pt.rot);
+        ctx.fillStyle = pt.color;
+        if (pt.isPetal) {
+          ctx.beginPath();
+          ctx.ellipse(0, 0, pt.size, pt.size * 0.55, 0, 0, Math.PI * 2);
+          ctx.fill();
+        } else {
+          ctx.beginPath();
+          ctx.arc(0, 0, pt.size * 0.6, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        ctx.restore();
+      });
+
+      // 浮遊テキスト（GET!!など）
+      floatingLabelsRef.current = floatingLabelsRef.current.filter((fl) => fl.alpha > 0.04);
+      floatingLabelsRef.current.forEach((fl) => {
+        fl.y -= 0.7;
+        fl.alpha *= 0.95;
+        ctx.save();
+        ctx.globalAlpha = fl.alpha;
+        ctx.font = '900 15px sans-serif';
+        ctx.textAlign = 'center';
+        ctx.lineWidth = 3.5;
+        ctx.strokeStyle = '#ffffff';
+        ctx.strokeText(fl.text, fl.x, fl.y);
+        ctx.fillStyle = fl.color;
+        ctx.fillText(fl.text, fl.x, fl.y);
+        ctx.restore();
+      });
+
+      // 擬音テキスト
       if (onomatopoeiaRef.current && onomatopoeiaRef.current.alpha > 0.04) {
         const ono = onomatopoeiaRef.current;
         ctx.save();
@@ -1107,6 +1291,7 @@ export default function FlamenkoGame() {
         ono.alpha *= 0.955;
       }
 
+      // 照準レティクル
       if (battleState.turn === 'player') {
         const isWobble =
           activeStoryStage &&
@@ -1129,6 +1314,13 @@ export default function FlamenkoGame() {
         ctx.lineTo(drawX, battleState.aimY + 10);
         ctx.stroke();
         ctx.restore();
+      }
+
+      // 着弾閃光フラッシュ
+      if (flashAlphaRef.current > 0.02) {
+        ctx.fillStyle = `rgba(255, 255, 255, ${flashAlphaRef.current})`;
+        ctx.fillRect(0, 0, W, H);
+        flashAlphaRef.current *= 0.82;
       }
 
       ctx.restore();
@@ -1743,7 +1935,7 @@ export default function FlamenkoGame() {
             </div>
           )}
 
-          {/* ================= 先攻・後攻決定画面（相手メンコ絵付きルーレット） ================= */}
+          {/* ================= 先攻・後攻決定画面 ================= */}
           {screen === 'turn_decide' && (
             <div style={{ padding: '14px', textAlign: 'center' }}>
               <div style={{ fontSize: '16px', fontWeight: '900', color: '#dc2626', marginBottom: '4px' }}>
@@ -1813,7 +2005,6 @@ export default function FlamenkoGame() {
                 </button>
               </div>
 
-              {/* 相手メンコの絵が表裏回転するルーレットモニター */}
               <div
                 style={{
                   backgroundColor: '#1e293b',
@@ -1960,7 +2151,6 @@ export default function FlamenkoGame() {
                 {battleState.message}
               </div>
 
-              {/* 打つ札＆確保スコア表示 */}
               <div
                 style={{
                   display: 'flex',
@@ -1992,7 +2182,6 @@ export default function FlamenkoGame() {
                 </div>
               </div>
 
-              {/* 累積バトル用：奪ったメンコをその場で切り替えて使うバー */}
               {battleMode === 'cumulative' &&
                 battleState.turn === 'player' &&
                 battleState.capturedByPlayer.length > 0 && (
@@ -2148,7 +2337,7 @@ export default function FlamenkoGame() {
                         boxShadow: battleState.turn === 'player' ? '0 4px 0 #7f1d1d' : 'none',
                       }}
                     >
-                      {battleState.turn === 'player' ? '叩きつける！' : '相手の行動中…'}
+                      {battleState.turn === 'player' ? '叩きつける！' : '演出＆行動中…'}
                     </button>
                   </div>
                 </div>
@@ -2549,19 +2738,37 @@ export default function FlamenkoGame() {
         </div>
       </div>
 
-      <div style={styles.seriesNavCard}>
-        <span style={{ fontSize: '12px', fontWeight: 'bold', color: '#334155' }}>🎮 SUN ミニゲームシリーズ</span>
+      {/* 下部共通パーツ：SUN ミニゲーム広場への誘導リンク */}
+      <div
+        style={{
+          marginTop: '10px',
+          backgroundColor: '#ffffff',
+          border: '2px solid #f59e0b',
+          borderRadius: '12px',
+          padding: '10px 14px',
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+        }}
+      >
+        <span style={{ fontSize: '12px', fontWeight: '900', color: '#92400e' }}>🎮 SUN ミニゲーム広場</span>
         <a
           href="https://sun-minigames.vercel.app/"
+          onClick={(e) => {
+            e.preventDefault();
+            window.location.href = 'https://sun-minigames.vercel.app/';
+          }}
           style={{
-            ...styles.seriesAnchor,
-            backgroundColor: '#fef3c7',
-            borderColor: '#f59e0b',
-            color: '#b45309',
-            padding: '7px 16px',
+            backgroundColor: '#d97706',
+            color: '#ffffff',
+            fontSize: '11px',
+            fontWeight: '900',
+            padding: '6px 12px',
+            borderRadius: '999px',
+            textDecoration: 'none',
           }}
         >
-          SUN ミニゲーム広場（他のゲームも遊ぶ） ▶
+          他のゲームも遊ぶ ▶
         </a>
       </div>
 
