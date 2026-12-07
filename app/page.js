@@ -2549,84 +2549,20 @@ export default function FlamenkoGame() {
         </div>
       </div>
 
-      {/* 下部共通パーツ：シリーズ相互リンク */}
-      <div
-        style={{
-          marginTop: '12px',
-          backgroundColor: '#ffffff',
-          border: '2px solid #fde68a',
-          borderRadius: '12px',
-          padding: '10px',
-        }}
-      >
-        <div style={{ fontSize: '11px', fontWeight: '900', color: '#b45309', textAlign: 'center', marginBottom: '8px' }}>
-          🎮 株式会社SUN ブラウザミニゲームシリーズ
-        </div>
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '6px' }}>
-          <a
-            href="https://okura-tataki.vercel.app/"
-            target="_blank"
-            rel="noopener noreferrer"
-            style={{
-              display: 'block',
-              backgroundColor: '#f0fdf4',
-              border: '1px solid #86efac',
-              borderRadius: '8px',
-              padding: '6px 4px',
-              textAlign: 'center',
-              textDecoration: 'none',
-              color: '#166534',
-              fontSize: '11px',
-              fontWeight: '900',
-            }}
-          >
-            第1弾
-            <br />
-            オクラたたき
-          </a>
-          <a
-            href="https://bin-ball.vercel.app/"
-            target="_blank"
-            rel="noopener noreferrer"
-            style={{
-              display: 'block',
-              backgroundColor: '#fff7ed',
-              border: '1px solid #fdba74',
-              borderRadius: '8px',
-              padding: '6px 4px',
-              textAlign: 'center',
-              textDecoration: 'none',
-              color: '#9a3412',
-              fontSize: '11px',
-              fontWeight: '900',
-            }}
-          >
-            第2弾
-            <br />
-            びんぼ～る
-          </a>
-          <a
-            href="https://hagering.vercel.app/"
-            target="_blank"
-            rel="noopener noreferrer"
-            style={{
-              display: 'block',
-              backgroundColor: '#fef2f2',
-              border: '1px solid #fca5a5',
-              borderRadius: '8px',
-              padding: '6px 4px',
-              textAlign: 'center',
-              textDecoration: 'none',
-              color: '#991b1b',
-              fontSize: '11px',
-              fontWeight: '900',
-            }}
-          >
-            第3弾
-            <br />
-            ハゲリング
-          </a>
-        </div>
+      <div style={styles.seriesNavCard}>
+        <span style={{ fontSize: '12px', fontWeight: 'bold', color: '#334155' }}>🎮 SUN ミニゲームシリーズ</span>
+        <a
+          href="https://sun-minigames.vercel.app/"
+          style={{
+            ...styles.seriesAnchor,
+            backgroundColor: '#fef3c7',
+            borderColor: '#f59e0b',
+            color: '#b45309',
+            padding: '7px 16px',
+          }}
+        >
+          SUN ミニゲーム広場（他のゲームも遊ぶ） ▶
+        </a>
       </div>
 
       {/* フッター */}
