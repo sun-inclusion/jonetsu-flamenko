@@ -83,7 +83,17 @@ function playSimpleSe(type, muted) {
     gain.connect(ctx.destination);
     const now = ctx.currentTime;
 
-    if (type === 'typewriter') {
+    if (type === 'endure') {
+      // 🛡️ 鉄壁こらえ成功の重厚パリィ音！
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(320, now);
+      osc.frequency.setValueAtTime(640, now + 0.06);
+      osc.frequency.setValueAtTime(960, now + 0.12);
+      gain.gain.setValueAtTime(0.38, now);
+      gain.gain.exponentialRampToValueAtTime(0.01, now + 0.32);
+      osc.start(now);
+      osc.stop(now + 0.34);
+    } else if (type === 'typewriter') {
       osc.type = 'square';
       osc.frequency.setValueAtTime(240 + Math.random() * 60, now);
       osc.frequency.exponentialRampToValueAtTime(75, now + 0.035);
@@ -184,15 +194,27 @@ export default function FlamenkoGame() {
 
   // 長押し情熱チャージ状態
   const [isCharging, setIsCharging] = useState(false);
-  const [chargePower, setChargePower] = useState(0); // 0〜100
+  const [chargePower, setChargePower] = useState(0);
   const chargeTimerRef = useRef(null);
   const chargeValRef = useRef(0);
 
-  // 相手メンタル崩壊カットイン
+  // 🛡️ 「こらえる」防御パリィ＆カウンター状態
+  const [endureUi, setEndureUi] = useState({
+    active: false,
+    gauge: 20,
+    dir: 1,
+    locked: false,
+    result: 'none', // 'none' | 'perfect' | 'good' | 'miss'
+  });
+  const endureRef = useRef({ locked: false, result: 'none', counterBuff: false });
+  const cpuEndureCountRef = useRef(0); // CPUが1試合中にこらえた回数上限管理
+  const [playerCounterReady, setPlayerCounterReady] = useState(false);
+
+  // 相手リアクションカットイン（ガビーン / こらえた！）
   const [rivalShockCutin, setRivalShockCutin] = useState(null);
 
   // 勝利後ルパン・タイプライター川柳ステート
-  const [senryuOverlay, setSenryuOverlay] = useState(null); // { lines: string[], charCount: number, finished: boolean }
+  const [senryuOverlay, setSenryuOverlay] = useState(null);
 
   // Canvas & アニメーション参照
   const canvasRef = useRef(null);
@@ -201,7 +223,8 @@ export default function FlamenkoGame() {
   const hitStopRef = useRef(0);
   const onomatopoeiaRef = useRef(null);
   const slamAnimRef = useRef(null);
-  const teaseBannerRef = useRef(null); // 「めくれるか…！？」スロー焦らし表示
+  const teaseBannerRef = useRef(null);
+  const endureShieldRef = useRef(null); // 🛡️ こらえ成功時の青いシールド波紋
   const particlesRef = useRef([]);
   const floatingLabelsRef = useRef([]);
   const piecesRef = useRef([]);
@@ -301,7 +324,6 @@ export default function FlamenkoGame() {
     return cleaned;
   }, []);
 
-  // 勝利時ルパン・タイプライター川柳演出の起動
   const triggerVictorySenryu = useCallback(() => {
     const picked = VICTORY_SENRYU[Math.floor(Math.random() * VICTORY_SENRYU.length)];
     const fullStr = picked.join('');
@@ -480,8 +502,8 @@ export default function FlamenkoGame() {
     }, 60);
   };
 
-  const calcSlamRank = (accuracyRatio, menko, chargeBonus = 0) => {
-    const rawScore = accuracyRatio * 8.5 + chargeBonus * 1.5 + (menko.power / 150) * 1.2;
+  const calcSlamRank = (accuracyRatio, menko, chargeBonus = 0, counterBonus = 1.0) => {
+    const rawScore = (accuracyRatio * 8.5 + chargeBonus * 1.5 + (menko.power / 150) * 1.2) * counterBonus;
     const idx = Math.max(0, Math.min(9, Math.round(rawScore) - 1));
     return SLAM_RANKS[idx];
   };
@@ -505,10 +527,54 @@ export default function FlamenkoGame() {
     }
   };
 
-  // メンコ叩きつけ着弾処理（めくれるか…！？スローモーション焦らしリーチ搭載）
+  // 🛡️ 相手ターン中の「こらえる！」ゲージアニメーション
+  useEffect(() => {
+    if (!endureUi.active || endureUi.locked) return;
+    const iv = setInterval(() => {
+      setEndureUi((prev) => {
+        if (prev.locked) return prev;
+        let nextG = prev.gauge + prev.dir * 5.8;
+        let nextD = prev.dir;
+        if (nextG >= 100) {
+          nextG = 100;
+          nextD = -1;
+        } else if (nextG <= 0) {
+          nextG = 0;
+          nextD = 1;
+        }
+        return { ...prev, gauge: nextG, dir: nextD };
+      });
+    }, 24);
+    return () => clearInterval(iv);
+  }, [endureUi.active, endureUi.locked]);
+
+  // 🛡️ プレイヤーが「こらえる！！」ボタンをタップした瞬間
+  const handlePlayerEndureTap = () => {
+    if (!endureUi.active || endureUi.locked) return;
+    const diff = Math.abs(50 - endureUi.gauge);
+    let res = 'miss';
+    if (diff <= 10) {
+      res = 'perfect'; // 赤芯ドンピシャ！鉄壁こらえ成功！
+      playSimpleSe('endure', muted);
+    } else if (diff <= 22) {
+      res = 'good'; // 黄色ゾーン！踏ん張り防御力UP！
+      playSimpleSe('castanet', muted);
+    } else {
+      res = 'miss'; // 早すぎ・遅すぎ！
+      playSimpleSe('tick', muted);
+    }
+    endureRef.current = {
+      locked: true,
+      result: res,
+      counterBuff: res === 'perfect',
+    };
+    setEndureUi((prev) => ({ ...prev, locked: true, result: res }));
+  };
+
+  // メンコ叩きつけ着弾処理（お互い「こらえる」判定・スロー演出・カウンター搭載）
   const executeSlam = useCallback(
-    (attackerOwner, menko, targetX, targetY, accuracyRatio, isCumulative, chargeBonus = 0) => {
-      const rankObj = calcSlamRank(accuracyRatio, menko, chargeBonus);
+    (attackerOwner, menko, targetX, targetY, accuracyRatio, isCumulative, chargeBonus = 0, counterMult = 1.0) => {
+      const rankObj = calcSlamRank(accuracyRatio, menko, chargeBonus, counterMult);
       const isCritical = (accuracyRatio >= 0.88 || chargeBonus >= 0.8) && Math.random() < 0.45;
 
       playSlamSe(rankObj, isCritical, muted);
@@ -552,6 +618,12 @@ export default function FlamenkoGame() {
       const newlyFlippedMenkos = [];
       let wobbledCount = 0;
       let triggeredTease = false;
+      let enduredByDefender = false;
+      let enduredMenkoName = '';
+
+      const rival = CPU_RIVALS.find((r) => r.id === selectedRivalId) || CPU_RIVALS[0];
+      const maxCpuEndures = rival.id >= 4 ? 2 : 1;
+      const cpuEndureChance = 0.22 + rival.id * 0.08;
 
       piecesRef.current.forEach((p) => {
         if (p.owner === attackerOwner || p.flipped) return;
@@ -561,7 +633,7 @@ export default function FlamenkoGame() {
 
         if (dist < windRadius) {
           const proximity = 1 - dist / windRadius;
-          const critMult = isCritical ? 3.4 : 1.0 + chargeBonus * 0.45;
+          const critMult = isCritical ? 3.4 : (1.0 + chargeBonus * 0.45) * counterMult;
           const attackForce =
             (menko.power * 0.58 + rankObj.lv * 5.2) *
             (1 + menko.skill.bonusWind) *
@@ -570,8 +642,15 @@ export default function FlamenkoGame() {
             (0.45 + proximity);
 
           const looseness = p.looseness || 0;
+          // プレイヤーが「good（黄色こらえ）」だった場合は防御1.35倍！
+          const playerGoodShield =
+            attackerOwner === 'cpu' && endureRef.current.result === 'good' ? 1.35 : 1.0;
+
           const effectiveDefense =
-            p.menko.weight * (1 + p.menko.skill.bonusWeight) * Math.max(0.25, 1 - looseness);
+            p.menko.weight *
+            (1 + p.menko.skill.bonusWeight) *
+            Math.max(0.25, 1 - looseness) *
+            playerGoodShield;
 
           const pushAngle = Math.atan2(dy || 1, dx || 1);
           const pushSpeed = Math.max(1.8, (attackForce / Math.max(25, effectiveDefense)) * 4.5);
@@ -579,10 +658,52 @@ export default function FlamenkoGame() {
           p.vy += Math.sin(pushAngle) * pushSpeed;
 
           const ratio = attackForce / Math.max(1, effectiveDefense);
+          const wouldFlip = ratio >= 0.85 || (isCritical && proximity > 0.3);
 
-          if (ratio >= 0.85 || (isCritical && proximity > 0.3)) {
+          if (wouldFlip) {
+            // 🛡️ 防御側の「こらえる」判定！
+            if (attackerOwner === 'cpu' && endureRef.current.result === 'perfect') {
+              // プレイヤーのドンピシャ「鉄壁こらえ」成功！！
+              enduredByDefender = true;
+              enduredMenkoName = p.menko.name;
+              p.looseness = Math.min(0.6, looseness + 0.15);
+              p.vy -= 1.5;
+              endureShieldRef.current = { x: p.x, y: p.y, r: 16, alpha: 1.0 };
+              floatingLabelsRef.current.push({
+                x: p.x,
+                y: p.y - 20,
+                text: '🛡️鉄壁こらえ!! パタッ!',
+                color: '#2563eb',
+                alpha: 1.0,
+              });
+              return;
+            }
+
+            if (
+              attackerOwner === 'player' &&
+              !isCritical &&
+              cpuEndureCountRef.current < maxCpuEndures &&
+              Math.random() < cpuEndureChance
+            ) {
+              // CPUの「粘りこらえ」発動！（会心の一撃なら貫通！）
+              cpuEndureCountRef.current += 1;
+              enduredByDefender = true;
+              enduredMenkoName = p.menko.name;
+              p.looseness = 0.65; // 次の一撃ではほぼ確実にめくれるグラグラ状態になる！
+              p.vy -= 2.2;
+              endureShieldRef.current = { x: p.x, y: p.y, r: 16, alpha: 1.0 };
+              floatingLabelsRef.current.push({
+                x: p.x,
+                y: p.y - 20,
+                text: '💢ぐぬぬ…こらえたァ!!',
+                color: '#dc2626',
+                alpha: 1.0,
+              });
+              return;
+            }
+
+            // こらえ不発 → 裏返り確定！
             p.flipped = true;
-            // ギリギリ判定（ratio 0.85〜1.12）の時は「めくれるか…！？」スロー焦らしリーチ発動！
             const isCloseCall = ratio < 1.12 && !isCritical;
             p.isTeasing = isCloseCall;
             p.flipProgress = 0.04;
@@ -598,29 +719,46 @@ export default function FlamenkoGame() {
               alpha: 1.0,
             });
           } else {
-            p.looseness = Math.min(0.75, looseness + 0.32 + rankObj.lv * 0.02);
+            const wobbleInc =
+              attackerOwner === 'cpu' && endureRef.current.result === 'good' ? 0.16 : 0.32 + rankObj.lv * 0.02;
+            p.looseness = Math.min(0.75, looseness + wobbleInc);
             p.angle += (Math.random() > 0.5 ? 1 : -1) * 0.25;
             wobbledCount += 1;
           }
         }
       });
 
-      if (triggeredTease) {
+      if (enduredByDefender) {
+        playSimpleSe('endure', muted);
+        teaseBannerRef.current = {
+          text: attackerOwner === 'cpu' ? '🛡️ 鉄壁こらえ成功！！' : '💢 相手が歯を食いしばってこらえた！',
+          alpha: 1.0,
+        };
+      } else if (triggeredTease) {
         playSimpleSe('tease', muted);
         teaseBannerRef.current = { text: 'めくれるか…！？', alpha: 1.0 };
       }
 
-      // プレイヤーが相手のメンコを裏返した時は相手のメンタル崩壊カットインを表示
+      // カットイン表示（相手が奪われた or 相手がこらえた）
       if (attackerOwner === 'player' && newlyFlippedMenkos.length > 0) {
-        const rival = CPU_RIVALS.find((r) => r.id === selectedRivalId) || CPU_RIVALS[0];
         setTimeout(() => {
           playSimpleSe('shock', muted);
           setRivalShockCutin({
-            rivalName: rival.name.split('・')[0],
-            gotName: newlyFlippedMenkos[0].name,
+            type: 'shock',
+            title: '😱 ガビーン！！魂が抜けた…！',
+            sub: `${rival.name.split('・')[0]}「お、オレの${newlyFlippedMenkos[0].name}がぁ〜！」`,
           });
           setTimeout(() => setRivalShockCutin(null), 1300);
         }, triggeredTease ? 450 : 120);
+      } else if (attackerOwner === 'player' && enduredByDefender) {
+        setTimeout(() => {
+          setRivalShockCutin({
+            type: 'endure',
+            title: '💢 ぐぬぬ…こらえたァ！！',
+            sub: `${rival.name.split('・')[0]}「まだ終わらん！${enduredMenkoName}は渡さんぞ！」`,
+          });
+          setTimeout(() => setRivalShockCutin(null), 1300);
+        }, 120);
       }
 
       if (isCumulative) {
@@ -640,7 +778,7 @@ export default function FlamenkoGame() {
         });
       }
 
-      return { rankObj, isCritical, newlyFlippedMenkos, wobbledCount, triggeredTease };
+      return { rankObj, isCritical, newlyFlippedMenkos, wobbledCount, triggeredTease, enduredByDefender };
     },
     [muted, activeStoryStage, selectedRivalId]
   );
@@ -660,11 +798,12 @@ export default function FlamenkoGame() {
         progress: 0,
       };
 
-      // 前半タメ＋スロー降下で0.52秒かけてドラマチックに着弾
+      // 相手ターンの時は「こらえる！」を押す猶予として0.85秒かけて振り下ろす
+      const swingDuration = attackerOwner === 'cpu' ? 850 : 520;
       setTimeout(() => {
         slamAnimRef.current = null;
         onImpactCallback();
-      }, 520);
+      }, swingDuration);
     },
     [muted]
   );
@@ -684,6 +823,7 @@ export default function FlamenkoGame() {
 
   const concludeMatch = useCallback(
     (finalCapturedByPlayer, finalCapturedByCpu, isVictory) => {
+      setEndureUi({ active: false, gauge: 20, dir: 1, locked: false, result: 'none' });
       const rival = CPU_RIVALS.find((r) => r.id === selectedRivalId) || CPU_RIVALS[0];
       const nextInv = { ...inventory };
 
@@ -733,7 +873,6 @@ export default function FlamenkoGame() {
       setClearedStages(nextCleared);
 
       if (isVictory) {
-        // 勝利時はまずルパン・タイプライター風情熱川柳演出をドーン！
         triggerVictorySenryu();
       } else if (finalCapturedByPlayer.length > 0) {
         playSimpleSe('get', muted);
@@ -766,13 +905,16 @@ export default function FlamenkoGame() {
     [selectedRivalId, inventory, coins, wins, clearedStages, activeStoryStage, saveProgress, muted, battleMode, triggerVictorySenryu]
   );
 
-  // CPUの1手実行ロジック
+  // CPUの1手実行ロジック（プレイヤーの「こらえる！」UI起動込み）
   const runCpuTurn = useCallback(
     (isCum, currentPlayerQueue, currentCpuQueue, currentCapPly, currentCapCpu) => {
+      endureRef.current = { locked: false, result: 'none', counterBuff: false };
+      setEndureUi({ active: true, gauge: 15, dir: 1, locked: false, result: 'none' });
+
       setBattleState((prev) => ({
         ...prev,
         turn: 'cpu',
-        message: '相手のターン！情熱の構えに入った…',
+        message: '相手のターン！赤芯で「🛡️ こらえる！！」をタップしろ！',
       }));
 
       setTimeout(() => {
@@ -839,7 +981,12 @@ export default function FlamenkoGame() {
         const aimY = target.y + (Math.random() - 0.5) * 34;
 
         triggerWindupAndSlam('cpu', cpuAttackMenko, aimX, aimY, 0.3, () => {
-          const cpuSlam = executeSlam('cpu', cpuAttackMenko, aimX, aimY, rival.aiAccuracy, isCum, 0.3);
+          setEndureUi((prev) => ({ ...prev, active: false }));
+          const cpuSlam = executeSlam('cpu', cpuAttackMenko, aimX, aimY, rival.aiAccuracy, isCum, 0.3, 1.0);
+
+          if (endureRef.current.counterBuff) {
+            setPlayerCounterReady(true);
+          }
 
           const cpuFlippedIds = cpuSlam.newlyFlippedMenkos.map((m) => m.id);
           const nextCapturedByCpu = [...currentCapCpu, ...cpuFlippedIds];
@@ -856,12 +1003,13 @@ export default function FlamenkoGame() {
             ...prev,
             cpuQueue: nextCpuQueue,
             capturedByCpu: nextCapturedByCpu,
-            message:
-              cpuFlippedIds.length > 0
-                ? `相手の${cpuSlam.rankObj.text} ${cpuFlippedIds.length}枚奪われた！`
-                : cpuSlam.wobbledCount > 0
-                ? `相手の${cpuSlam.rankObj.text} 耐えたがグラグラになった！`
-                : `相手の${cpuSlam.rankObj.text} ビクともせえへん！`,
+            message: cpuSlam.enduredByDefender
+              ? '🛡️ 鉄壁こらえ成功！！耐え抜いてカウンター闘気発動！'
+              : cpuFlippedIds.length > 0
+              ? `相手の${cpuSlam.rankObj.text} ${cpuFlippedIds.length}枚奪われた！`
+              : cpuSlam.wobbledCount > 0
+              ? `相手の${cpuSlam.rankObj.text} 耐えたがグラグラになった！`
+              : `相手の${cpuSlam.rankObj.text} ビクともせえへん！`,
           }));
 
           setTimeout(() => {
@@ -938,13 +1086,15 @@ export default function FlamenkoGame() {
             setBattleState((prev) => ({
               ...prev,
               turn: 'player',
-              message: isCum
+              message: endureRef.current.counterBuff
+                ? '🔥カウンター闘気発動中(1.3倍)！倍返しで叩きつけろ！'
+                : isCum
                 ? `お前のターン！（残り打撃 ${currentPlayerQueue.length}回）`
                 : 'お前のターンや！狙いをつけて叩きつけろ！',
             }));
-          }, cpuSlam.triggeredTease ? 1500 : 1200);
+          }, cpuSlam.triggeredTease || cpuSlam.enduredByDefender ? 1500 : 1200);
         });
-      }, 650);
+      }, 480);
     },
     [selectedRivalId, triggerWindupAndSlam, executeSlam, concludeMatch, activeStoryStage, muted]
   );
@@ -1005,8 +1155,13 @@ export default function FlamenkoGame() {
     onomatopoeiaRef.current = null;
     slamAnimRef.current = null;
     teaseBannerRef.current = null;
+    endureShieldRef.current = null;
     intruderSpawnedRef.current = false;
     wobblePhaseRef.current = 0;
+    cpuEndureCountRef.current = 0;
+    endureRef.current = { locked: false, result: 'none', counterBuff: false };
+    setPlayerCounterReady(false);
+    setEndureUi({ active: false, gauge: 20, dir: 1, locked: false, result: 'none' });
     setGetBanner(null);
     setSenryuOverlay(null);
     setRivalShockCutin(null);
@@ -1017,7 +1172,7 @@ export default function FlamenkoGame() {
       message:
         firstTurn === 'player'
           ? 'お前の先攻！長押しタメ or タップで叩きつけろ！'
-          : '相手の先攻！まずは耐え抜け！',
+          : '相手の先攻！タイミングを合わせて「こらえる」を狙え！',
       aimX: 170,
       aimY: 155,
       gaugeVal: 50,
@@ -1087,8 +1242,11 @@ export default function FlamenkoGame() {
     const diffFromCenter = Math.abs(50 - battleState.gaugeVal);
     const accuracy = Math.max(0.1, 1 - diffFromCenter / 50);
     const cBonus = chargeValRef.current / 100;
+    const counterMult = playerCounterReady ? 1.3 : 1.0;
+
     chargeValRef.current = 0;
     setChargePower(0);
+    setPlayerCounterReady(false);
 
     const isWobble =
       activeStoryStage &&
@@ -1101,18 +1259,23 @@ export default function FlamenkoGame() {
     setBattleState((prev) => ({
       ...prev,
       turn: 'animating',
-      message: cBonus >= 0.7 ? '🔥情熱MAX！！渾身の振り下ろし…！！' : 'オーレ！！振りかぶって…！！',
+      message: counterMult > 1
+        ? '🔥カウンター闘気爆発！！倍返しの一撃…！！'
+        : cBonus >= 0.7
+        ? '🔥情熱MAX！！渾身の振り下ろし…！！'
+        : 'オーレ！！振りかぶって…！！',
     }));
 
     triggerWindupAndSlam('player', menko, actualAimX, actualAimY, cBonus, () => {
-      const { rankObj, isCritical, newlyFlippedMenkos, wobbledCount, triggeredTease } = executeSlam(
+      const { rankObj, isCritical, newlyFlippedMenkos, wobbledCount, triggeredTease, enduredByDefender } = executeSlam(
         'player',
         menko,
         actualAimX,
         actualAimY,
         accuracy,
         isCum,
-        cBonus
+        cBonus,
+        counterMult
       );
 
       const flippedIds = newlyFlippedMenkos.map((m) => m.id);
@@ -1128,12 +1291,13 @@ export default function FlamenkoGame() {
         ...prev,
         playerQueue: nextPlayerQueue,
         capturedByPlayer: nextCapturedByPlayer,
-        message:
-          flippedIds.length > 0
-            ? `${hitPrefix} ${flippedIds.length}枚ひっくり返してゲットだぜ！`
-            : wobbledCount > 0
-            ? `${hitPrefix} 浮き上がった！「グラグラ！」次で返せるぞ！`
-            : `${hitPrefix} 重くてビクともせえへん！`,
+        message: enduredByDefender
+          ? `${hitPrefix} 相手が「こらえる」で耐えた！だがグラグラだ！`
+          : flippedIds.length > 0
+          ? `${hitPrefix} ${flippedIds.length}枚ひっくり返してゲットだぜ！`
+          : wobbledCount > 0
+          ? `${hitPrefix} 浮き上がった！「グラグラ！」次で返せるぞ！`
+          : `${hitPrefix} 重くてビクともせえへん！`,
       }));
 
       setTimeout(() => {
@@ -1179,11 +1343,11 @@ export default function FlamenkoGame() {
         }
 
         runCpuTurn(isCum, nextPlayerQueue, battleState.cpuQueue, nextCapturedByPlayer, battleState.capturedByCpu);
-      }, triggeredTease ? 1600 : 1250);
+      }, triggeredTease || enduredByDefender ? 1600 : 1250);
     });
   };
 
-  // Canvasアニメーションループ（スロー降下・焦らし直立・バラ吹雪）
+  // Canvasアニメーションループ（スロー降下・焦らし直立・鉄壁こらえバリア・バラ吹雪）
   useEffect(() => {
     if (screen !== 'battle') return;
     const canvas = canvasRef.current;
@@ -1226,7 +1390,6 @@ export default function FlamenkoGame() {
       ctx.arc(W / 2, H / 2, 72, 0, Math.PI * 2);
       ctx.stroke();
 
-      // 盤上のメンコ描画＆スローモーション焦らし反転
       piecesRef.current.forEach((p) => {
         p.x += p.vx;
         p.y += p.vy;
@@ -1244,7 +1407,6 @@ export default function FlamenkoGame() {
         if (p.y > H - 34) { p.y = H - 34; p.vy *= -0.5; }
 
         if (p.flipped) {
-          // 焦らしリーチ中は0.45〜0.55（90度直立付近）で超スローになる！
           const inSlowZone = p.isTeasing && p.flipProgress > 0.35 && p.flipProgress < 0.62;
           const step = inSlowZone ? 0.012 : p.isTeasing ? 0.035 : 0.065;
           p.flipProgress = Math.min(1, p.flipProgress + step);
@@ -1278,12 +1440,28 @@ export default function FlamenkoGame() {
         }
       });
 
-      // 長押し情熱チャージ中の手元オーラ表示
-      if (isCharging && currentHandMenko) {
+      // 🛡️ こらえ成功時の青いシールド波紋
+      if (endureShieldRef.current && endureShieldRef.current.alpha > 0.04) {
+        const es = endureShieldRef.current;
+        es.r += 3.2;
+        es.alpha *= 0.91;
+        ctx.save();
+        ctx.strokeStyle = `rgba(37, 99, 235, ${es.alpha})`;
+        ctx.lineWidth = 6;
+        ctx.beginPath();
+        ctx.arc(es.x, es.y, es.r, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.restore();
+      }
+
+      // 長押し情熱チャージ中の手元オーラ表示（カウンター闘気対応）
+      if ((isCharging || playerCounterReady) && currentHandMenko && battleState.turn === 'player') {
         const pulse = 1 + Math.sin(wobblePhaseRef.current * 5) * 0.08 + (chargePower / 100) * 0.45;
         ctx.save();
         ctx.translate(W / 2, H - 45);
-        ctx.fillStyle = `rgba(239, 68, 68, ${0.25 + (chargePower / 100) * 0.4})`;
+        ctx.fillStyle = playerCounterReady
+          ? 'rgba(37, 99, 235, 0.35)'
+          : `rgba(239, 68, 68, ${0.25 + (chargePower / 100) * 0.4})`;
         ctx.beginPath();
         ctx.arc(0, 0, 44 * pulse, 0, Math.PI * 2);
         ctx.fill();
@@ -1303,9 +1481,9 @@ export default function FlamenkoGame() {
       // 叩きつけ前：振り上げ〜着弾直前スローモーション降下アニメーション
       if (slamAnimRef.current) {
         const sa = slamAnimRef.current;
-        // 着弾直前（0.65〜0.92）でグッとスローになるイージング
+        const speedStep = sa.owner === 'cpu' ? 0.025 : 0.044;
         const isSlowImpact = sa.progress > 0.62 && sa.progress < 0.90;
-        sa.progress = Math.min(1, sa.progress + (isSlowImpact ? 0.022 : 0.048));
+        sa.progress = Math.min(1, sa.progress + (isSlowImpact ? speedStep * 0.5 : speedStep));
 
         let curX = sa.targetX;
         let curY = sa.targetY;
@@ -1331,10 +1509,9 @@ export default function FlamenkoGame() {
           rot = (sa.owner === 'player' ? -0.42 : 0.42) * (1 - easeIn);
         }
 
-        // スローモーション中の集中線エフェクト
         if (isSlowImpact) {
           ctx.save();
-          ctx.strokeStyle = 'rgba(220, 38, 38, 0.32)';
+          ctx.strokeStyle = sa.owner === 'cpu' ? 'rgba(37, 99, 235, 0.32)' : 'rgba(220, 38, 38, 0.32)';
           ctx.lineWidth = 3;
           for (let i = 0; i < 16; i++) {
             const ang = (Math.PI * 2 * i) / 16 + sa.progress;
@@ -1448,21 +1625,21 @@ export default function FlamenkoGame() {
         ctx.restore();
       });
 
-      // 「めくれるか…！？」スロー焦らしバナー
+      // 「めくれるか…！？／鉄壁こらえ！」バナー
       if (teaseBannerRef.current && teaseBannerRef.current.alpha > 0.04) {
         const tb = teaseBannerRef.current;
         ctx.save();
         ctx.globalAlpha = tb.alpha;
-        ctx.fillStyle = 'rgba(15, 23, 42, 0.85)';
+        ctx.fillStyle = 'rgba(15, 23, 42, 0.88)';
         ctx.beginPath();
-        ctx.roundRect(W / 2 - 95, 16, 190, 32, 16);
+        ctx.roundRect(W / 2 - 125, 16, 250, 32, 16);
         ctx.fill();
         ctx.strokeStyle = '#facc15';
         ctx.lineWidth = 2.5;
         ctx.stroke();
 
         ctx.fillStyle = '#fef08a';
-        ctx.font = '900 16px sans-serif';
+        ctx.font = '900 14px sans-serif';
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
         ctx.fillText(tb.text, W / 2, 32);
@@ -1531,7 +1708,7 @@ export default function FlamenkoGame() {
 
     animFrameRef.current = requestAnimationFrame(render);
     return () => cancelAnimationFrame(animFrameRef.current);
-  }, [screen, battleState.turn, battleState.aimX, battleState.aimY, activeStoryStage, isCharging, chargePower, battleState.playerQueue]);
+  }, [screen, battleState.turn, battleState.aimX, battleState.aimY, activeStoryStage, isCharging, chargePower, battleState.playerQueue, playerCounterReady]);
 
   const handleCanvasPointer = (e) => {
     if (battleState.turn !== 'player') return;
@@ -1637,7 +1814,6 @@ export default function FlamenkoGame() {
             ― 情熱の勝利川柳 ―
           </div>
 
-          {/* 3行のタイプライター打ち込み表示 */}
           <div
             style={{
               display: 'flex',
@@ -1677,7 +1853,6 @@ export default function FlamenkoGame() {
             })()}
           </div>
 
-          {/* 打ち終わり後に押される「情熱」落款ハンコ */}
           {senryuOverlay.finished && (
             <div style={{ marginTop: '24px', textAlign: 'center' }}>
               <div
@@ -1831,9 +2006,9 @@ export default function FlamenkoGame() {
                 </div>
                 <div style={{ fontSize: '11.5px', color: '#431407' }}>
                   <div style={{ fontWeight: '900', color: '#c2410c', marginBottom: '2px' }}>
-                    長押し情熱タメ＆スロー反転で下剋上！
+                    長押し情熱タメ＆鉄壁「こらえる」パリィ！
                   </div>
-                  重い角メンも2発当てて「グラグラ！」にすれば裏返る！真芯なら「会心の一撃」で一発逆転や！
+                  相手の攻撃も赤芯「こらえる！」で耐え抜けばカウンター1.3倍！会心の一撃なら相手のこらえも貫通や！
                 </div>
               </div>
 
@@ -2505,6 +2680,9 @@ export default function FlamenkoGame() {
                   <div>
                     <div>
                       打つ札: {currentHandMenko ? `${currentHandMenko.name} (攻${currentHandMenko.power})` : 'なし'}
+                      {playerCounterReady && (
+                        <span style={{ marginLeft: '4px', color: '#2563eb', fontWeight: '900' }}>[🔥カウンター1.3倍]</span>
+                      )}
                     </div>
                     <div style={{ fontSize: '10px', color: '#b45309' }}>
                       残り打撃回数: {battleState.playerQueue.length}回
@@ -2578,7 +2756,7 @@ export default function FlamenkoGame() {
                   }}
                 />
 
-                {/* 😱 相手メンタル崩壊（ガビーン！）カットイン */}
+                {/* 😱 相手リアクションカットイン（ガビーン / こらえた！） */}
                 {rivalShockCutin && (
                   <div
                     style={{
@@ -2586,9 +2764,9 @@ export default function FlamenkoGame() {
                       top: '12px',
                       left: '50%',
                       transform: 'translateX(-50%)',
-                      backgroundColor: '#1e1b4b',
+                      backgroundColor: rivalShockCutin.type === 'endure' ? '#7f1d1d' : '#1e1b4b',
                       color: '#fef08a',
-                      border: '3px solid #ef4444',
+                      border: `3px solid ${rivalShockCutin.type === 'endure' ? '#facc15' : '#ef4444'}`,
                       borderRadius: '14px',
                       padding: '8px 14px',
                       whiteSpace: 'nowrap',
@@ -2596,11 +2774,17 @@ export default function FlamenkoGame() {
                       zIndex: 20,
                     }}
                   >
-                    <div style={{ fontSize: '16px', fontWeight: '900', color: '#f87171' }}>
-                      😱 ガビーン！！魂が抜けた…！
+                    <div
+                      style={{
+                        fontSize: '16px',
+                        fontWeight: '900',
+                        color: rivalShockCutin.type === 'endure' ? '#fef08a' : '#f87171',
+                      }}
+                    >
+                      {rivalShockCutin.title}
                     </div>
                     <div style={{ fontSize: '11px', fontWeight: '800', color: '#ffffff' }}>
-                      {rivalShockCutin.rivalName}「お、オレの{rivalShockCutin.gotName}がぁ〜！」
+                      {rivalShockCutin.sub}
                     </div>
                   </div>
                 )}
@@ -2634,91 +2818,185 @@ export default function FlamenkoGame() {
                 )}
               </div>
 
+              {/* 操作エリア：自分の攻撃ターン vs 相手の攻撃（こらえる防御）ターン */}
               {battleState.turn !== 'result' ? (
-                <div>
-                  <div style={{ fontSize: '11px', fontWeight: '900', marginBottom: '3px', display: 'flex', justifyContent: 'space-between' }}>
-                    <span>
-                      {isCharging
-                        ? `🔥 情熱チャージ中: ${chargePower}%！（離して叩きつけ！）`
-                        : '情熱タイミング（長押しタメで威力UP！）'}
-                    </span>
-                    <span>{Math.round(battleState.gaugeVal)}%</span>
-                  </div>
-                  <div
-                    style={{
-                      position: 'relative',
-                      height: '20px',
-                      backgroundColor: '#e2e8f0',
-                      borderRadius: '999px',
-                      overflow: 'hidden',
-                      border: '2px solid #475569',
-                      marginBottom: '10px',
-                    }}
-                  >
+                endureUi.active ? (
+                  // 🛡️ 相手の攻撃中：ドンピシャ「こらえる！！」防御パリィUI
+                  <div>
+                    <div style={{ fontSize: '11px', fontWeight: '900', color: '#1d4ed8', marginBottom: '3px', display: 'flex', justifyContent: 'space-between' }}>
+                      <span>
+                        {endureUi.locked
+                          ? endureUi.result === 'perfect'
+                            ? '🛡️ 鉄壁芯ジャスト！！完全ガード待機！'
+                            : endureUi.result === 'good'
+                            ? '👍 黄色ゾーン！防御UPで踏ん張るぞ！'
+                            : '💦 タイミングがズレた…！'
+                          : '🛡️ 中央の青芯で「こらえる！！」を止めろ！'}
+                      </span>
+                      <span>{Math.round(endureUi.gauge)}%</span>
+                    </div>
                     <div
                       style={{
-                        position: 'absolute',
-                        left: '44%',
-                        width: '12%',
-                        height: '100%',
-                        backgroundColor: '#dc2626',
+                        position: 'relative',
+                        height: '22px',
+                        backgroundColor: '#dbeafe',
+                        borderRadius: '999px',
+                        overflow: 'hidden',
+                        border: '2px solid #1e40af',
+                        marginBottom: '10px',
                       }}
-                    />
-                    <div
-                      style={{
-                        position: 'absolute',
-                        left: `calc(${battleState.gaugeVal}% - 5px)`,
-                        width: '10px',
-                        height: '100%',
-                        backgroundColor: '#1e293b',
-                      }}
-                    />
-                  </div>
+                    >
+                      {/* 黄色（惜しい防御UPゾーン） */}
+                      <div
+                        style={{
+                          position: 'absolute',
+                          left: '28%',
+                          width: '44%',
+                          height: '100%',
+                          backgroundColor: '#fde047',
+                        }}
+                      />
+                      {/* 青芯（鉄壁こらえジャストゾーン） */}
+                      <div
+                        style={{
+                          position: 'absolute',
+                          left: '40%',
+                          width: '20%',
+                          height: '100%',
+                          backgroundColor: '#2563eb',
+                        }}
+                      />
+                      <div
+                        style={{
+                          position: 'absolute',
+                          left: `calc(${endureUi.gauge}% - 5px)`,
+                          width: '10px',
+                          height: '100%',
+                          backgroundColor: '#0f172a',
+                        }}
+                      />
+                    </div>
 
-                  <div style={{ display: 'flex', gap: '8px' }}>
                     <button
-                      onClick={() => setScreen('home')}
+                      disabled={endureUi.locked}
+                      onPointerDown={handlePlayerEndureTap}
                       style={{
-                        backgroundColor: '#64748b',
-                        color: '#fff',
-                        fontSize: '12px',
-                        fontWeight: '800',
-                        padding: '12px',
-                        borderRadius: '10px',
-                      }}
-                    >
-                      撤退
-                    </button>
-                    <button
-                      disabled={battleState.turn !== 'player'}
-                      onPointerDown={startPassionCharge}
-                      onPointerUp={releaseAndSlam}
-                      onPointerLeave={() => isCharging && releaseAndSlam()}
-                      style={{
-                        flex: 1,
-                        backgroundColor:
-                          battleState.turn !== 'player'
-                            ? '#94a3b8'
-                            : isCharging
-                            ? '#b91c1c'
-                            : '#dc2626',
+                        width: '100%',
+                        backgroundColor: endureUi.locked
+                          ? endureUi.result === 'perfect'
+                            ? '#16a34a'
+                            : '#64748b'
+                          : '#2563eb',
                         color: '#ffffff',
-                        fontSize: '15px',
+                        fontSize: '16px',
                         fontWeight: '900',
-                        padding: '12px',
+                        padding: '13px',
                         borderRadius: '10px',
-                        boxShadow: battleState.turn === 'player' ? '0 4px 0 #7f1d1d' : 'none',
-                        userSelect: 'none',
+                        boxShadow: endureUi.locked ? 'none' : '0 4px 0 #1e3a8a',
                       }}
                     >
-                      {battleState.turn !== 'player'
-                        ? 'スロー演出＆行動中…'
-                        : isCharging
-                        ? '🔥 離して叩きつけろ！！ 🔥'
-                        : '長押しタメ ／ タップで叩きつけ！'}
+                      {endureUi.locked
+                        ? endureUi.result === 'perfect'
+                          ? '🛡️ 鉄壁こらえセット完了！！'
+                          : endureUi.result === 'good'
+                          ? '👍 踏ん張りセット完了！'
+                          : '💦 空振り！着弾を耐えろ！'
+                        : '🛡️ 今だ！こらえる！！'}
                     </button>
                   </div>
-                </div>
+                ) : (
+                  // 🔥 自分の攻撃ターン：長押しタメ＆叩きつけUI
+                  <div>
+                    <div style={{ fontSize: '11px', fontWeight: '900', marginBottom: '3px', display: 'flex', justifyContent: 'space-between' }}>
+                      <span>
+                        {isCharging
+                          ? `🔥 情熱チャージ中: ${chargePower}%！（離して叩きつけ！）`
+                          : playerCounterReady
+                          ? '🔥 カウンター1.3倍スタンバイ！赤芯を狙え！'
+                          : '情熱タイミング（長押しタメで威力UP！）'}
+                      </span>
+                      <span>{Math.round(battleState.gaugeVal)}%</span>
+                    </div>
+                    <div
+                      style={{
+                        position: 'relative',
+                        height: '20px',
+                        backgroundColor: '#e2e8f0',
+                        borderRadius: '999px',
+                        overflow: 'hidden',
+                        border: '2px solid #475569',
+                        marginBottom: '10px',
+                      }}
+                    >
+                      <div
+                        style={{
+                          position: 'absolute',
+                          left: '44%',
+                          width: '12%',
+                          height: '100%',
+                          backgroundColor: '#dc2626',
+                        }}
+                      />
+                      <div
+                        style={{
+                          position: 'absolute',
+                          left: `calc(${battleState.gaugeVal}% - 5px)`,
+                          width: '10px',
+                          height: '100%',
+                          backgroundColor: '#1e293b',
+                        }}
+                      />
+                    </div>
+
+                    <div style={{ display: 'flex', gap: '8px' }}>
+                      <button
+                        onClick={() => setScreen('home')}
+                        style={{
+                          backgroundColor: '#64748b',
+                          color: '#fff',
+                          fontSize: '12px',
+                          fontWeight: '800',
+                          padding: '12px',
+                          borderRadius: '10px',
+                        }}
+                      >
+                        撤退
+                      </button>
+                      <button
+                        disabled={battleState.turn !== 'player'}
+                        onPointerDown={startPassionCharge}
+                        onPointerUp={releaseAndSlam}
+                        onPointerLeave={() => isCharging && releaseAndSlam()}
+                        style={{
+                          flex: 1,
+                          backgroundColor:
+                            battleState.turn !== 'player'
+                              ? '#94a3b8'
+                              : isCharging
+                              ? '#b91c1c'
+                              : playerCounterReady
+                              ? '#2563eb'
+                              : '#dc2626',
+                          color: '#ffffff',
+                          fontSize: '15px',
+                          fontWeight: '900',
+                          padding: '12px',
+                          borderRadius: '10px',
+                          boxShadow: battleState.turn === 'player' ? '0 4px 0 #7f1d1d' : 'none',
+                          userSelect: 'none',
+                        }}
+                      >
+                        {battleState.turn !== 'player'
+                          ? 'スロー演出＆行動中…'
+                          : isCharging
+                          ? '🔥 離して叩きつけろ！！ 🔥'
+                          : playerCounterReady
+                          ? '🔥 カウンター叩きつけ！！ 🔥'
+                          : '長押しタメ ／ タップで叩きつけ！'}
+                      </button>
+                    </div>
+                  </div>
+                )
               ) : (
                 <div>
                   {battleState.resultSummary && (
@@ -3096,9 +3374,9 @@ export default function FlamenkoGame() {
               🔥 情熱のフラ・メンコ 遊び方
             </div>
             <ul style={{ fontSize: '12px', paddingLeft: '18px', lineHeight: '1.7', marginBottom: '12px' }}>
-              <li><b>① 長押し情熱タメ＆スロー叩きつけ</b>：「叩きつける！」を長押しすると炎オーラでパワー充填！離すとスローモーションで渾身の一撃が炸裂するぞ！</li>
-              <li><b>② めくれるか…！？焦らし反転</b>：ギリギリの威力で当てると90度直立スローで焦らし演出が発生！</li>
-              <li><b>③ 累積バトルの決着</b>：選んだ手札の回数分（2〜5回）打ち合い、終了時点で確保枚数が多い方が勝ち！</li>
+              <li><b>① 長押し情熱タメ＆叩きつけ</b>：「叩きつける！」を長押しするとパワー充填！離すとスローモーションで渾身の一撃が炸裂！</li>
+              <li><b>② 鉄壁「こらえる！！」防御パリィ</b>：相手のターン中に青芯で「こらえる！」を止めると裏返りを完全無効化し、次の自分の攻撃が1.3倍になるぞ！</li>
+              <li><b>③ 相手のこらえは「会心の一撃」で貫通！</b>：強敵も歯を食いしばってこらえてくるが、真芯の会心ならぶち抜けるで！</li>
             </ul>
             <button
               onClick={() => setShowHelp(false)}
