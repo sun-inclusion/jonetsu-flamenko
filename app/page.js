@@ -1,7 +1,6 @@
 'use client';
 
 import React, { useState, useEffect, useRef, useCallback } from 'react';
-import Script from 'next/script';
 import { MENKO_LIST, CPU_RIVALS, TRIBES, STORY_CHAPTERS } from './menkoData';
 import { MenkoSVG, drawMenkoCanvas } from './graphics';
 
@@ -3507,7 +3506,7 @@ export default function FlamenkoGame() {
         </div>
       )}
 
-      {/* 下部共通パーツ：広告スペース枠（next/script 版） */}
+      {/* 下部共通パーツ：広告スペース枠（HTML直書き再現版） */}
       <div
         id="ad-banner-slot"
         style={{
@@ -3521,13 +3520,11 @@ export default function FlamenkoGame() {
           padding: '6px',
           overflow: 'hidden',
         }}
-      >
-        <Script
-          id="admax-banner"
-          src="https://adm.shinobi.jp/s/3cd1205cf0c5a1d17195c614c7fc7925"
-          strategy="afterInteractive"
-        />
-      </div>
+        dangerouslySetInnerHTML={{
+          __html: `<script src="https://adm.shinobi.jp/s/3cd1205cf0c5a1d17195c614c7fc7925"></script>`,
+        }}
+      />
+
 
       {/* 下部共通パーツ：SUN ミニゲーム広場への誘導リンク */}
       <div
