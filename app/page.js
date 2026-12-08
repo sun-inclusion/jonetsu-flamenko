@@ -21,7 +21,7 @@ const SLAM_RANKS = [
   { lv: 10, text: 'バチコーンッ！！', color: '#ffffff', stroke: '#dc2626', scale: 1.9, shake: 25, freq: 370, gain: 0.72 },
 ];
 
-// 勝利後のルパン・タイプライター風「情熱川柳」リスト
+// 勝利後のルパン・タイプライター風「情熱川柳」全32種（連続被り防止付き）
 const VICTORY_SENRYU = [
   ['風を切り', 'バラ散る先に', '裏返る'],
   ['重い角', 'グラグラ揺れて', '我がものに'],
@@ -33,6 +33,28 @@ const VICTORY_SENRYU = [
   ['夕焼けに', 'カスタネットが', '鳴り響く'],
   ['一撃で', '王者のプライド', '宙に舞う'],
   ['キモカワな', '相棒抱いて', '頂点へ'],
+  ['こらえても', '情熱の風', '止められず'],
+  ['路地裏の', 'コンクリートに', '咲くバラよ'],
+  ['駄菓子屋の', '百円玉が', '夢を呼ぶ'],
+  ['角メンの', '意地を砕くは', '真芯のみ'],
+  ['振りかぶり', '空をも裂くか', '赤き掌'],
+  ['鉄壁の', 'こらえの先に', '倍返し'],
+  ['丸メンが', '踊り狂いて', '舞い上がる'],
+  ['夕飯の', 'カレーの匂い', '勝利の味'],
+  ['ガキ大将', '白目を剥いて', '膝をつく'],
+  ['魂を', '紙片に込める', 'フラメンコ'],
+  ['逆転の', '一手が変える', '勢力図'],
+  ['戦利品', 'ポケットパンパン', '帰り道'],
+  ['秘めた技', '唸る風圧', '嵐呼ぶ'],
+  ['勝負師は', '背中で語る', '紙の舞'],
+  ['もう一回', '泣いて頼むな', '勝負あり'],
+  ['狙い澄まし', '放つ一撃', '百発百中'],
+  ['熱き血が', '指先伝い', '奇跡生む'],
+  ['見よこれが', '昭和が生んだ', '神業だ'],
+  ['負け知らず', '今日もポケット', '膨らむぜ'],
+  ['情熱の', 'ステップ踏んで', 'いざ次へ'],
+  ['その一枚', '確かに俺が', 'いただいた'],
+  ['オーレと叫び', '夕陽に向かって', 'ガッツポーズ'],
 ];
 
 function playSlamSe(rankObj, isCritical, muted) {
@@ -84,7 +106,6 @@ function playSimpleSe(type, muted) {
     const now = ctx.currentTime;
 
     if (type === 'endure') {
-      // 🛡️ 鉄壁こらえ成功の重厚パリィ音！
       osc.type = 'triangle';
       osc.frequency.setValueAtTime(320, now);
       osc.frequency.setValueAtTime(640, now + 0.06);
@@ -168,6 +189,7 @@ export default function FlamenkoGame() {
   const [clearedStages, setClearedStages] = useState([]);
   const [muted, setMuted] = useState(false);
 
+  // screen: 'home' | 'select_hand' | 'turn_decide' | 'battle' | 'result' | 'gacha' | 'dex'
   const [screen, setScreen] = useState('home');
   const [homeTab, setHomeTab] = useState('story');
   const [selectedChapter, setSelectedChapter] = useState(1);
@@ -190,7 +212,6 @@ export default function FlamenkoGame() {
   const [selectedDexMenko, setSelectedDexMenko] = useState(null);
   const [gachaResult, setGachaResult] = useState(null);
   const [gachaTearing, setGachaTearing] = useState(false);
-  const [getBanner, setGetBanner] = useState(null);
 
   // 長押し情熱チャージ状態
   const [isCharging, setIsCharging] = useState(false);
@@ -204,17 +225,18 @@ export default function FlamenkoGame() {
     gauge: 20,
     dir: 1,
     locked: false,
-    result: 'none', // 'none' | 'perfect' | 'good' | 'miss'
+    result: 'none',
   });
   const endureRef = useRef({ locked: false, result: 'none', counterBuff: false });
-  const cpuEndureCountRef = useRef(0); // CPUが1試合中にこらえた回数上限管理
+  const cpuEndureCountRef = useRef(0);
   const [playerCounterReady, setPlayerCounterReady] = useState(false);
 
   // 相手リアクションカットイン（ガビーン / こらえた！）
   const [rivalShockCutin, setRivalShockCutin] = useState(null);
 
-  // 勝利後ルパン・タイプライター川柳ステート
+  // 勝利後ルパン・タイプライター川柳ステート＆連続被り防止履歴
   const [senryuOverlay, setSenryuOverlay] = useState(null);
+  const usedSenryuHistoryRef = useRef([]);
 
   // Canvas & アニメーション参照
   const canvasRef = useRef(null);
@@ -224,7 +246,7 @@ export default function FlamenkoGame() {
   const onomatopoeiaRef = useRef(null);
   const slamAnimRef = useRef(null);
   const teaseBannerRef = useRef(null);
-  const endureShieldRef = useRef(null); // 🛡️ こらえ成功時の青いシールド波紋
+  const endureShieldRef = useRef(null);
   const particlesRef = useRef([]);
   const floatingLabelsRef = useRef([]);
   const piecesRef = useRef([]);
@@ -324,8 +346,18 @@ export default function FlamenkoGame() {
     return cleaned;
   }, []);
 
+  // 直近12回と被らない川柳を抽選してタイプライター再生
   const triggerVictorySenryu = useCallback(() => {
-    const picked = VICTORY_SENRYU[Math.floor(Math.random() * VICTORY_SENRYU.length)];
+    const recent = usedSenryuHistoryRef.current;
+    let candidates = VICTORY_SENRYU.map((_, i) => i).filter((idx) => !recent.includes(idx));
+    if (candidates.length === 0) {
+      usedSenryuHistoryRef.current = [];
+      candidates = VICTORY_SENRYU.map((_, i) => i);
+    }
+    const chosenIdx = candidates[Math.floor(Math.random() * candidates.length)];
+    usedSenryuHistoryRef.current = [...recent.slice(-11), chosenIdx];
+
+    const picked = VICTORY_SENRYU[chosenIdx];
     const fullStr = picked.join('');
     setSenryuOverlay({ lines: picked, charCount: 0, finished: false });
 
@@ -344,7 +376,7 @@ export default function FlamenkoGame() {
           playSimpleSe('bell', muted);
         }, 120);
       }
-    }, 115);
+    }, 110);
   }, [muted]);
 
   const startStoryStageSetup = (stage) => {
@@ -527,7 +559,6 @@ export default function FlamenkoGame() {
     }
   };
 
-  // 🛡️ 相手ターン中の「こらえる！」ゲージアニメーション
   useEffect(() => {
     if (!endureUi.active || endureUi.locked) return;
     const iv = setInterval(() => {
@@ -548,19 +579,18 @@ export default function FlamenkoGame() {
     return () => clearInterval(iv);
   }, [endureUi.active, endureUi.locked]);
 
-  // 🛡️ プレイヤーが「こらえる！！」ボタンをタップした瞬間
   const handlePlayerEndureTap = () => {
     if (!endureUi.active || endureUi.locked) return;
     const diff = Math.abs(50 - endureUi.gauge);
     let res = 'miss';
     if (diff <= 10) {
-      res = 'perfect'; // 赤芯ドンピシャ！鉄壁こらえ成功！
+      res = 'perfect';
       playSimpleSe('endure', muted);
     } else if (diff <= 22) {
-      res = 'good'; // 黄色ゾーン！踏ん張り防御力UP！
+      res = 'good';
       playSimpleSe('castanet', muted);
     } else {
-      res = 'miss'; // 早すぎ・遅すぎ！
+      res = 'miss';
       playSimpleSe('tick', muted);
     }
     endureRef.current = {
@@ -571,7 +601,6 @@ export default function FlamenkoGame() {
     setEndureUi((prev) => ({ ...prev, locked: true, result: res }));
   };
 
-  // メンコ叩きつけ着弾処理（お互い「こらえる」判定・スロー演出・カウンター搭載）
   const executeSlam = useCallback(
     (attackerOwner, menko, targetX, targetY, accuracyRatio, isCumulative, chargeBonus = 0, counterMult = 1.0) => {
       const rankObj = calcSlamRank(accuracyRatio, menko, chargeBonus, counterMult);
@@ -642,7 +671,6 @@ export default function FlamenkoGame() {
             (0.45 + proximity);
 
           const looseness = p.looseness || 0;
-          // プレイヤーが「good（黄色こらえ）」だった場合は防御1.35倍！
           const playerGoodShield =
             attackerOwner === 'cpu' && endureRef.current.result === 'good' ? 1.35 : 1.0;
 
@@ -661,9 +689,7 @@ export default function FlamenkoGame() {
           const wouldFlip = ratio >= 0.85 || (isCritical && proximity > 0.3);
 
           if (wouldFlip) {
-            // 🛡️ 防御側の「こらえる」判定！
             if (attackerOwner === 'cpu' && endureRef.current.result === 'perfect') {
-              // プレイヤーのドンピシャ「鉄壁こらえ」成功！！
               enduredByDefender = true;
               enduredMenkoName = p.menko.name;
               p.looseness = Math.min(0.6, looseness + 0.15);
@@ -685,11 +711,10 @@ export default function FlamenkoGame() {
               cpuEndureCountRef.current < maxCpuEndures &&
               Math.random() < cpuEndureChance
             ) {
-              // CPUの「粘りこらえ」発動！（会心の一撃なら貫通！）
               cpuEndureCountRef.current += 1;
               enduredByDefender = true;
               enduredMenkoName = p.menko.name;
-              p.looseness = 0.65; // 次の一撃ではほぼ確実にめくれるグラグラ状態になる！
+              p.looseness = 0.65;
               p.vy -= 2.2;
               endureShieldRef.current = { x: p.x, y: p.y, r: 16, alpha: 1.0 };
               floatingLabelsRef.current.push({
@@ -702,7 +727,6 @@ export default function FlamenkoGame() {
               return;
             }
 
-            // こらえ不発 → 裏返り確定！
             p.flipped = true;
             const isCloseCall = ratio < 1.12 && !isCritical;
             p.isTeasing = isCloseCall;
@@ -739,7 +763,6 @@ export default function FlamenkoGame() {
         teaseBannerRef.current = { text: 'めくれるか…！？', alpha: 1.0 };
       }
 
-      // カットイン表示（相手が奪われた or 相手がこらえた）
       if (attackerOwner === 'player' && newlyFlippedMenkos.length > 0) {
         setTimeout(() => {
           playSimpleSe('shock', muted);
@@ -783,7 +806,6 @@ export default function FlamenkoGame() {
     [muted, activeStoryStage, selectedRivalId]
   );
 
-  // 叩きつけ前の振り上げ〜スローモーション降下アニメーション
   const triggerWindupAndSlam = useCallback(
     (attackerOwner, menko, targetX, targetY, chargeBonus, onImpactCallback) => {
       playSimpleSe('windup', muted);
@@ -798,7 +820,6 @@ export default function FlamenkoGame() {
         progress: 0,
       };
 
-      // 相手ターンの時は「こらえる！」を押す猶予として0.85秒かけて振り下ろす
       const swingDuration = attackerOwner === 'cpu' ? 850 : 520;
       setTimeout(() => {
         slamAnimRef.current = null;
@@ -821,6 +842,7 @@ export default function FlamenkoGame() {
     }));
   };
 
+  // 試合終了＆専用リザルト画面（screen === 'result'）へ完全切り替え
   const concludeMatch = useCallback(
     (finalCapturedByPlayer, finalCapturedByCpu, isVictory) => {
       setEndureUi({ active: false, gauge: 20, dir: 1, locked: false, result: 'none' });
@@ -872,25 +894,11 @@ export default function FlamenkoGame() {
       saveProgress(nextInv, nextCoins, nextWins, nextCleared);
       setClearedStages(nextCleared);
 
-      if (isVictory) {
-        triggerVictorySenryu();
-      } else if (finalCapturedByPlayer.length > 0) {
-        playSimpleSe('get', muted);
-      }
-
-      if (battleMode === 'single' && isVictory && finalCapturedByPlayer.length > 0) {
-        const gotMenko = MENKO_LIST.find((m) => m.id === finalCapturedByPlayer[0]);
-        setGetBanner(gotMenko);
-      }
-
       const wasWipedOut = Object.values(nextInv).reduce((s, c) => s + c, 0) === 0;
 
       setBattleState((prev) => ({
         ...prev,
         turn: 'result',
-        message: isVictory
-          ? `勝利！確保 ${finalCapturedByPlayer.length}枚 vs 奪われ ${finalCapturedByCpu.length}枚（賞金🪙${rewardCoins}）`
-          : `敗北…確保 ${finalCapturedByPlayer.length}枚 vs 奪われ ${finalCapturedByCpu.length}枚`,
         resultSummary: {
           isVictory,
           captured: finalCapturedByPlayer.map((id) => MENKO_LIST.find((m) => m.id === id)).filter(Boolean),
@@ -901,11 +909,19 @@ export default function FlamenkoGame() {
           wasWipedOut,
         },
       }));
+
+      // 盤面画面から専用リザルト画面へ切り替え（勝利時は川柳オーバーレイを上に被せる）
+      setScreen('result');
+      if (isVictory) {
+        triggerVictorySenryu();
+      } else {
+        playSimpleSe('shock', muted);
+      }
     },
-    [selectedRivalId, inventory, coins, wins, clearedStages, activeStoryStage, saveProgress, muted, battleMode, triggerVictorySenryu]
+    [selectedRivalId, inventory, coins, wins, clearedStages, activeStoryStage, saveProgress, muted, triggerVictorySenryu]
   );
 
-  // CPUの1手実行ロジック（プレイヤーの「こらえる！」UI起動込み）
+  // CPUの1手実行ロジック
   const runCpuTurn = useCallback(
     (isCum, currentPlayerQueue, currentCpuQueue, currentCapPly, currentCapCpu) => {
       endureRef.current = { locked: false, result: 'none', counterBuff: false };
@@ -914,7 +930,7 @@ export default function FlamenkoGame() {
       setBattleState((prev) => ({
         ...prev,
         turn: 'cpu',
-        message: '相手のターン！赤芯で「🛡️ こらえる！！」をタップしろ！',
+        message: '相手のターン！青芯で「🛡️ こらえる！！」をタップしろ！',
       }));
 
       setTimeout(() => {
@@ -1162,7 +1178,6 @@ export default function FlamenkoGame() {
     endureRef.current = { locked: false, result: 'none', counterBuff: false };
     setPlayerCounterReady(false);
     setEndureUi({ active: false, gauge: 20, dir: 1, locked: false, result: 'none' });
-    setGetBanner(null);
     setSenryuOverlay(null);
     setRivalShockCutin(null);
 
@@ -1209,7 +1224,6 @@ export default function FlamenkoGame() {
     return () => clearInterval(timer);
   }, [screen, battleState.turn]);
 
-  // 情熱チャージ開始（長押し）
   const startPassionCharge = () => {
     if (battleState.turn !== 'player' || battleState.playerQueue.length === 0) return;
     setIsCharging(true);
@@ -1224,7 +1238,6 @@ export default function FlamenkoGame() {
     }, 35);
   };
 
-  // 指を離して叩きつけ実行！
   const releaseAndSlam = () => {
     if (chargeTimerRef.current) {
       clearInterval(chargeTimerRef.current);
@@ -1347,7 +1360,6 @@ export default function FlamenkoGame() {
     });
   };
 
-  // Canvasアニメーションループ（スロー降下・焦らし直立・鉄壁こらえバリア・バラ吹雪）
   useEffect(() => {
     if (screen !== 'battle') return;
     const canvas = canvasRef.current;
@@ -1440,7 +1452,6 @@ export default function FlamenkoGame() {
         }
       });
 
-      // 🛡️ こらえ成功時の青いシールド波紋
       if (endureShieldRef.current && endureShieldRef.current.alpha > 0.04) {
         const es = endureShieldRef.current;
         es.r += 3.2;
@@ -1454,7 +1465,6 @@ export default function FlamenkoGame() {
         ctx.restore();
       }
 
-      // 長押し情熱チャージ中の手元オーラ表示（カウンター闘気対応）
       if ((isCharging || playerCounterReady) && currentHandMenko && battleState.turn === 'player') {
         const pulse = 1 + Math.sin(wobblePhaseRef.current * 5) * 0.08 + (chargePower / 100) * 0.45;
         ctx.save();
@@ -1478,7 +1488,6 @@ export default function FlamenkoGame() {
         ctx.restore();
       }
 
-      // 叩きつけ前：振り上げ〜着弾直前スローモーション降下アニメーション
       if (slamAnimRef.current) {
         const sa = slamAnimRef.current;
         const speedStep = sa.owner === 'cpu' ? 0.025 : 0.044;
@@ -1556,7 +1565,6 @@ export default function FlamenkoGame() {
         ctx.restore();
       }
 
-      // 衝撃波リング
       effectsRef.current = effectsRef.current.filter((ef) => ef.alpha > 0.03);
       effectsRef.current.forEach((ef) => {
         ef.r += (ef.maxR - ef.r) * 0.24;
@@ -1582,7 +1590,6 @@ export default function FlamenkoGame() {
         ctx.restore();
       });
 
-      // 花びら・火花パーティクル
       particlesRef.current = particlesRef.current.filter((pt) => pt.alpha > 0.04);
       particlesRef.current.forEach((pt) => {
         pt.x += pt.vx;
@@ -1608,7 +1615,6 @@ export default function FlamenkoGame() {
         ctx.restore();
       });
 
-      // 浮遊テキスト
       floatingLabelsRef.current = floatingLabelsRef.current.filter((fl) => fl.alpha > 0.04);
       floatingLabelsRef.current.forEach((fl) => {
         fl.y -= 0.7;
@@ -1625,7 +1631,6 @@ export default function FlamenkoGame() {
         ctx.restore();
       });
 
-      // 「めくれるか…！？／鉄壁こらえ！」バナー
       if (teaseBannerRef.current && teaseBannerRef.current.alpha > 0.04) {
         const tb = teaseBannerRef.current;
         ctx.save();
@@ -1648,7 +1653,6 @@ export default function FlamenkoGame() {
         tb.alpha *= 0.968;
       }
 
-      // 擬音テキスト
       if (onomatopoeiaRef.current && onomatopoeiaRef.current.alpha > 0.04) {
         const ono = onomatopoeiaRef.current;
         ctx.save();
@@ -1670,7 +1674,6 @@ export default function FlamenkoGame() {
         ono.alpha *= 0.955;
       }
 
-      // 照準レティクル
       if (battleState.turn === 'player') {
         const isWobble =
           activeStoryStage &&
@@ -1695,7 +1698,6 @@ export default function FlamenkoGame() {
         ctx.restore();
       }
 
-      // 着弾閃光フラッシュ
       if (flashAlphaRef.current > 0.02) {
         ctx.fillStyle = `rgba(255, 255, 255, ${flashAlphaRef.current})`;
         ctx.fillRect(0, 0, W, H);
@@ -1722,7 +1724,6 @@ export default function FlamenkoGame() {
     setBattleState((prev) => ({ ...prev, aimX: x, aimY: y }));
   };
 
-  // 駄菓子屋くじ「紙袋ビリビリ開封」演出付きガチャ
   const pullGacha = () => {
     if (coins < 100 || gachaTearing) return;
     setGachaTearing(true);
@@ -1771,6 +1772,12 @@ export default function FlamenkoGame() {
       ? MENKO_LIST.find((m) => m.id === battleState.playerQueue[0])
       : null;
 
+  // 川柳モーダルを閉じたときの処理（勝利ジングルを鳴らして専用リザルト画面を披露）
+  const closeSenryuAndShowResult = () => {
+    setSenryuOverlay(null);
+    playSimpleSe('get', muted);
+  };
+
   return (
     <div style={{ maxWidth: '460px', margin: '0 auto', padding: '10px 8px 28px' }}>
       <style>{`
@@ -1784,10 +1791,10 @@ export default function FlamenkoGame() {
         }
       `}</style>
 
-      {/* 🎬 勝利後ルパン・タイプライター風「情熱川柳」フルスクリーン演出 */}
+      {/* 🎬 勝利後ルパン・タイプライター風「情熱川柳」フルスクリーン演出（全32種） */}
       {senryuOverlay && (
         <div
-          onClick={() => senryuOverlay.finished && setSenryuOverlay(null)}
+          onClick={() => senryuOverlay.finished && closeSenryuAndShowResult()}
           style={{
             position: 'fixed',
             inset: 0,
@@ -1834,9 +1841,9 @@ export default function FlamenkoGame() {
                   <div
                     key={lineIdx}
                     style={{
-                      fontSize: '32px',
+                      fontSize: '30px',
                       fontWeight: '900',
-                      letterSpacing: '4px',
+                      letterSpacing: '3px',
                       fontFamily: 'serif',
                       color: '#ffffff',
                       textShadow: '0 0 14px rgba(250, 204, 21, 0.45)',
@@ -1875,7 +1882,7 @@ export default function FlamenkoGame() {
 
               <div>
                 <button
-                  onClick={() => setSenryuOverlay(null)}
+                  onClick={closeSenryuAndShowResult}
                   style={{
                     backgroundColor: '#facc15',
                     color: '#18181b',
@@ -2008,7 +2015,7 @@ export default function FlamenkoGame() {
                   <div style={{ fontWeight: '900', color: '#c2410c', marginBottom: '2px' }}>
                     長押し情熱タメ＆鉄壁「こらえる」パリィ！
                   </div>
-                  相手の攻撃も赤芯「こらえる！」で耐え抜けばカウンター1.3倍！会心の一撃なら相手のこらえも貫通や！
+                  相手の攻撃も青芯「こらえる！」で耐え抜けばカウンター1.3倍！会心の一撃なら相手のこらえも貫通や！
                 </div>
               </div>
 
@@ -2643,7 +2650,7 @@ export default function FlamenkoGame() {
             </div>
           )}
 
-          {/* ================= バトル画面 ================= */}
+          {/* ================= バトル画面（決着後は専用リザルトへ切り替え） ================= */}
           {screen === 'battle' && (
             <div style={{ padding: '10px' }}>
               <div
@@ -2756,7 +2763,6 @@ export default function FlamenkoGame() {
                   }}
                 />
 
-                {/* 😱 相手リアクションカットイン（ガビーン / こらえた！） */}
                 {rivalShockCutin && (
                   <div
                     style={{
@@ -2788,288 +2794,393 @@ export default function FlamenkoGame() {
                     </div>
                   </div>
                 )}
+              </div>
 
-                {getBanner && battleState.turn === 'result' && !senryuOverlay && (
+              {endureUi.active ? (
+                <div>
+                  <div style={{ fontSize: '11px', fontWeight: '900', color: '#1d4ed8', marginBottom: '3px', display: 'flex', justifyContent: 'space-between' }}>
+                    <span>
+                      {endureUi.locked
+                        ? endureUi.result === 'perfect'
+                          ? '🛡️ 鉄壁芯ジャスト！！完全ガード待機！'
+                          : endureUi.result === 'good'
+                          ? '👍 黄色ゾーン！防御UPで踏ん張るぞ！'
+                          : '💦 タイミングがズレた…！'
+                        : '🛡️ 中央の青芯で「こらえる！！」を止めろ！'}
+                    </span>
+                    <span>{Math.round(endureUi.gauge)}%</span>
+                  </div>
                   <div
                     style={{
-                      position: 'absolute',
-                      inset: '14px',
-                      backgroundColor: 'rgba(255, 251, 235, 0.96)',
-                      border: '4px solid #dc2626',
-                      borderRadius: '14px',
-                      display: 'flex',
-                      flexDirection: 'column',
-                      alignItems: 'center',
-                      justifyContent: 'center',
-                      padding: '10px',
+                      position: 'relative',
+                      height: '22px',
+                      backgroundColor: '#dbeafe',
+                      borderRadius: '999px',
+                      overflow: 'hidden',
+                      border: '2px solid #1e40af',
+                      marginBottom: '10px',
                     }}
                   >
-                    <div style={{ fontSize: '22px', fontWeight: '900', color: '#dc2626', marginBottom: '4px' }}>
-                      🎉 ゲットだぜ！ 🎉
+                    <div
+                      style={{
+                        position: 'absolute',
+                        left: '28%',
+                        width: '44%',
+                        height: '100%',
+                        backgroundColor: '#fde047',
+                      }}
+                    />
+                    <div
+                      style={{
+                        position: 'absolute',
+                        left: '40%',
+                        width: '20%',
+                        height: '100%',
+                        backgroundColor: '#2563eb',
+                      }}
+                    />
+                    <div
+                      style={{
+                        position: 'absolute',
+                        left: `calc(${endureUi.gauge}% - 5px)`,
+                        width: '10px',
+                        height: '100%',
+                        backgroundColor: '#0f172a',
+                      }}
+                    />
+                  </div>
+
+                  <button
+                    disabled={endureUi.locked}
+                    onPointerDown={handlePlayerEndureTap}
+                    style={{
+                      width: '100%',
+                      backgroundColor: endureUi.locked
+                        ? endureUi.result === 'perfect'
+                          ? '#16a34a'
+                          : '#64748b'
+                        : '#2563eb',
+                      color: '#ffffff',
+                      fontSize: '16px',
+                      fontWeight: '900',
+                      padding: '13px',
+                      borderRadius: '10px',
+                      boxShadow: endureUi.locked ? 'none' : '0 4px 0 #1e3a8a',
+                    }}
+                  >
+                    {endureUi.locked
+                      ? endureUi.result === 'perfect'
+                        ? '🛡️ 鉄壁こらえセット完了！！'
+                        : endureUi.result === 'good'
+                        ? '👍 踏ん張りセット完了！'
+                        : '💦 空振り！着弾を耐えろ！'
+                      : '🛡️ 今だ！こらえる！！'}
+                  </button>
+                </div>
+              ) : (
+                <div>
+                  <div style={{ fontSize: '11px', fontWeight: '900', marginBottom: '3px', display: 'flex', justifyContent: 'space-between' }}>
+                    <span>
+                      {isCharging
+                        ? `🔥 情熱チャージ中: ${chargePower}%！（離して叩きつけ！）`
+                        : playerCounterReady
+                        ? '🔥 カウンター1.3倍スタンバイ！赤芯を狙え！'
+                        : '情熱タイミング（長押しタメで威力UP！）'}
+                    </span>
+                    <span>{Math.round(battleState.gaugeVal)}%</span>
+                  </div>
+                  <div
+                    style={{
+                      position: 'relative',
+                      height: '20px',
+                      backgroundColor: '#e2e8f0',
+                      borderRadius: '999px',
+                      overflow: 'hidden',
+                      border: '2px solid #475569',
+                      marginBottom: '10px',
+                    }}
+                  >
+                    <div
+                      style={{
+                        position: 'absolute',
+                        left: '44%',
+                        width: '12%',
+                        height: '100%',
+                        backgroundColor: '#dc2626',
+                      }}
+                    />
+                    <div
+                      style={{
+                        position: 'absolute',
+                        left: `calc(${battleState.gaugeVal}% - 5px)`,
+                        width: '10px',
+                        height: '100%',
+                        backgroundColor: '#1e293b',
+                      }}
+                    />
+                  </div>
+
+                  <div style={{ display: 'flex', gap: '8px' }}>
+                    <button
+                      onClick={() => setScreen('home')}
+                      style={{
+                        backgroundColor: '#64748b',
+                        color: '#fff',
+                        fontSize: '12px',
+                        fontWeight: '800',
+                        padding: '12px',
+                        borderRadius: '10px',
+                      }}
+                    >
+                      撤退
+                    </button>
+                    <button
+                      disabled={battleState.turn !== 'player'}
+                      onPointerDown={startPassionCharge}
+                      onPointerUp={releaseAndSlam}
+                      onPointerLeave={() => isCharging && releaseAndSlam()}
+                      style={{
+                        flex: 1,
+                        backgroundColor:
+                          battleState.turn !== 'player'
+                            ? '#94a3b8'
+                            : isCharging
+                            ? '#b91c1c'
+                            : playerCounterReady
+                            ? '#2563eb'
+                            : '#dc2626',
+                        color: '#ffffff',
+                        fontSize: '15px',
+                        fontWeight: '900',
+                        padding: '12px',
+                        borderRadius: '10px',
+                        boxShadow: battleState.turn === 'player' ? '0 4px 0 #7f1d1d' : 'none',
+                        userSelect: 'none',
+                      }}
+                    >
+                      {battleState.turn !== 'player'
+                        ? 'スロー演出＆行動中…'
+                        : isCharging
+                        ? '🔥 離して叩きつけろ！！ 🔥'
+                        : playerCounterReady
+                        ? '🔥 カウンター叩きつけ！！ 🔥'
+                        : '長押しタメ ／ タップで叩きつけ！'}
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* ================= 専用リザルト＆戦利品画面（盤面なし・スッキリ豪華表示） ================= */}
+          {screen === 'result' && battleState.resultSummary && (
+            <div style={{ padding: '14px', textAlign: 'center' }}>
+              <div
+                style={{
+                  backgroundColor: battleState.resultSummary.isVictory ? '#fef2f2' : '#f1f5f9',
+                  border: `3px solid ${battleState.resultSummary.isVictory ? '#dc2626' : '#64748b'}`,
+                  borderRadius: '14px',
+                  padding: '12px',
+                  marginBottom: '12px',
+                }}
+              >
+                <div
+                  style={{
+                    fontSize: '22px',
+                    fontWeight: '900',
+                    color: battleState.resultSummary.isVictory ? '#dc2626' : '#334155',
+                    marginBottom: '4px',
+                  }}
+                >
+                  {battleState.resultSummary.isVictory ? '🏆 オーレ！大勝利！ 🏆' : '💦 惜敗…次は負けん！'}
+                </div>
+                <div style={{ fontSize: '12px', fontWeight: '800', color: '#475569' }}>
+                  {activeStoryStage ? activeStoryStage.name : currentRival.name}
+                </div>
+                {battleState.resultSummary.isVictory && (
+                  <div
+                    style={{
+                      display: 'inline-block',
+                      marginTop: '6px',
+                      backgroundColor: '#fef08a',
+                      color: '#854d0e',
+                      fontSize: '13px',
+                      fontWeight: '900',
+                      padding: '4px 14px',
+                      borderRadius: '999px',
+                      border: '1.5px solid #f59e0b',
+                    }}
+                  >
+                    賞金獲得：🪙 +{battleState.resultSummary.rewardCoins} コイン
+                  </div>
+                )}
+              </div>
+
+              {/* 奪って手に入れた戦利品メンコ一覧 */}
+              <div
+                style={{
+                  backgroundColor: '#fffbeb',
+                  border: '2px solid #f59e0b',
+                  borderRadius: '12px',
+                  padding: '10px',
+                  marginBottom: '10px',
+                }}
+              >
+                <div style={{ fontSize: '13px', fontWeight: '900', color: '#b45309', marginBottom: '8px' }}>
+                  🎉 ゲットした戦利品メンコ（{battleState.resultSummary.captured.length}枚）
+                </div>
+
+                {battleState.resultSummary.captured.length > 0 ? (
+                  <div style={{ display: 'flex', justifyContent: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                    {battleState.resultSummary.captured.map((m, i) => (
+                      <div
+                        key={i}
+                        style={{
+                          backgroundColor: '#ffffff',
+                          border: '2px solid #dc2626',
+                          borderRadius: '10px',
+                          padding: '6px 8px',
+                          width: '96px',
+                          boxShadow: '0 3px 8px rgba(0,0,0,0.08)',
+                        }}
+                      >
+                        <div style={{ fontSize: '9px', fontWeight: '900', color: '#dc2626' }}>
+                          NEW GET! [{m.rarity}]
+                        </div>
+                        <MenkoSVG menko={m} size={64} />
+                        <div style={{ fontSize: '10px', fontWeight: '900', color: '#1e293b', marginTop: '2px' }}>
+                          {m.name}
+                        </div>
+                        <div style={{ fontSize: '9px', color: '#64748b' }}>
+                          攻{m.power} / 重{m.weight}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <div style={{ fontSize: '12px', color: '#64748b', padding: '10px 0' }}>
+                    今回奪ったメンコはなし
+                  </div>
+                )}
+
+                {/* 初回クリア特典メンコ */}
+                {battleState.resultSummary.storyBonusMenko && (
+                  <div
+                    style={{
+                      marginTop: '10px',
+                      paddingTop: '10px',
+                      borderTop: '2px dashed #fcd34d',
+                    }}
+                  >
+                    <div style={{ fontSize: '12px', fontWeight: '900', color: '#d97706', marginBottom: '6px' }}>
+                      👑 ステージ初回制覇・特別ボーナス！
                     </div>
-                    <MenkoSVG menko={getBanner} size={96} />
-                    <div style={{ fontSize: '14px', fontWeight: '900', marginTop: '4px' }}>
-                      No.{getBanner.no} {getBanner.name}
-                    </div>
-                    <div style={{ fontSize: '11px', fontWeight: '800', color: '#d97706' }}>
-                      [{getBanner.rarity}] {getBanner.shape === 'square' ? '角メン' : '丸メン'} を手に入れた！
+                    <div
+                      style={{
+                        display: 'inline-block',
+                        backgroundColor: '#ffffff',
+                        border: '2.5px solid #d97706',
+                        borderRadius: '10px',
+                        padding: '6px 12px',
+                      }}
+                    >
+                      <MenkoSVG menko={battleState.resultSummary.storyBonusMenko} size={68} />
+                      <div style={{ fontSize: '11px', fontWeight: '900', color: '#92400e' }}>
+                        No.{battleState.resultSummary.storyBonusMenko.no} {battleState.resultSummary.storyBonusMenko.name}
+                      </div>
                     </div>
                   </div>
                 )}
               </div>
 
-              {/* 操作エリア：自分の攻撃ターン vs 相手の攻撃（こらえる防御）ターン */}
-              {battleState.turn !== 'result' ? (
-                endureUi.active ? (
-                  // 🛡️ 相手の攻撃中：ドンピシャ「こらえる！！」防御パリィUI
-                  <div>
-                    <div style={{ fontSize: '11px', fontWeight: '900', color: '#1d4ed8', marginBottom: '3px', display: 'flex', justifyContent: 'space-between' }}>
-                      <span>
-                        {endureUi.locked
-                          ? endureUi.result === 'perfect'
-                            ? '🛡️ 鉄壁芯ジャスト！！完全ガード待機！'
-                            : endureUi.result === 'good'
-                            ? '👍 黄色ゾーン！防御UPで踏ん張るぞ！'
-                            : '💦 タイミングがズレた…！'
-                          : '🛡️ 中央の青芯で「こらえる！！」を止めろ！'}
-                      </span>
-                      <span>{Math.round(endureUi.gauge)}%</span>
-                    </div>
-                    <div
-                      style={{
-                        position: 'relative',
-                        height: '22px',
-                        backgroundColor: '#dbeafe',
-                        borderRadius: '999px',
-                        overflow: 'hidden',
-                        border: '2px solid #1e40af',
-                        marginBottom: '10px',
-                      }}
-                    >
-                      {/* 黄色（惜しい防御UPゾーン） */}
-                      <div
-                        style={{
-                          position: 'absolute',
-                          left: '28%',
-                          width: '44%',
-                          height: '100%',
-                          backgroundColor: '#fde047',
-                        }}
-                      />
-                      {/* 青芯（鉄壁こらえジャストゾーン） */}
-                      <div
-                        style={{
-                          position: 'absolute',
-                          left: '40%',
-                          width: '20%',
-                          height: '100%',
-                          backgroundColor: '#2563eb',
-                        }}
-                      />
-                      <div
-                        style={{
-                          position: 'absolute',
-                          left: `calc(${endureUi.gauge}% - 5px)`,
-                          width: '10px',
-                          height: '100%',
-                          backgroundColor: '#0f172a',
-                        }}
-                      />
-                    </div>
-
-                    <button
-                      disabled={endureUi.locked}
-                      onPointerDown={handlePlayerEndureTap}
-                      style={{
-                        width: '100%',
-                        backgroundColor: endureUi.locked
-                          ? endureUi.result === 'perfect'
-                            ? '#16a34a'
-                            : '#64748b'
-                          : '#2563eb',
-                        color: '#ffffff',
-                        fontSize: '16px',
-                        fontWeight: '900',
-                        padding: '13px',
-                        borderRadius: '10px',
-                        boxShadow: endureUi.locked ? 'none' : '0 4px 0 #1e3a8a',
-                      }}
-                    >
-                      {endureUi.locked
-                        ? endureUi.result === 'perfect'
-                          ? '🛡️ 鉄壁こらえセット完了！！'
-                          : endureUi.result === 'good'
-                          ? '👍 踏ん張りセット完了！'
-                          : '💦 空振り！着弾を耐えろ！'
-                        : '🛡️ 今だ！こらえる！！'}
-                    </button>
-                  </div>
-                ) : (
-                  // 🔥 自分の攻撃ターン：長押しタメ＆叩きつけUI
-                  <div>
-                    <div style={{ fontSize: '11px', fontWeight: '900', marginBottom: '3px', display: 'flex', justifyContent: 'space-between' }}>
-                      <span>
-                        {isCharging
-                          ? `🔥 情熱チャージ中: ${chargePower}%！（離して叩きつけ！）`
-                          : playerCounterReady
-                          ? '🔥 カウンター1.3倍スタンバイ！赤芯を狙え！'
-                          : '情熱タイミング（長押しタメで威力UP！）'}
-                      </span>
-                      <span>{Math.round(battleState.gaugeVal)}%</span>
-                    </div>
-                    <div
-                      style={{
-                        position: 'relative',
-                        height: '20px',
-                        backgroundColor: '#e2e8f0',
-                        borderRadius: '999px',
-                        overflow: 'hidden',
-                        border: '2px solid #475569',
-                        marginBottom: '10px',
-                      }}
-                    >
-                      <div
-                        style={{
-                          position: 'absolute',
-                          left: '44%',
-                          width: '12%',
-                          height: '100%',
-                          backgroundColor: '#dc2626',
-                        }}
-                      />
-                      <div
-                        style={{
-                          position: 'absolute',
-                          left: `calc(${battleState.gaugeVal}% - 5px)`,
-                          width: '10px',
-                          height: '100%',
-                          backgroundColor: '#1e293b',
-                        }}
-                      />
-                    </div>
-
-                    <div style={{ display: 'flex', gap: '8px' }}>
-                      <button
-                        onClick={() => setScreen('home')}
-                        style={{
-                          backgroundColor: '#64748b',
-                          color: '#fff',
-                          fontSize: '12px',
-                          fontWeight: '800',
-                          padding: '12px',
-                          borderRadius: '10px',
-                        }}
-                      >
-                        撤退
-                      </button>
-                      <button
-                        disabled={battleState.turn !== 'player'}
-                        onPointerDown={startPassionCharge}
-                        onPointerUp={releaseAndSlam}
-                        onPointerLeave={() => isCharging && releaseAndSlam()}
-                        style={{
-                          flex: 1,
-                          backgroundColor:
-                            battleState.turn !== 'player'
-                              ? '#94a3b8'
-                              : isCharging
-                              ? '#b91c1c'
-                              : playerCounterReady
-                              ? '#2563eb'
-                              : '#dc2626',
-                          color: '#ffffff',
-                          fontSize: '15px',
-                          fontWeight: '900',
-                          padding: '12px',
-                          borderRadius: '10px',
-                          boxShadow: battleState.turn === 'player' ? '0 4px 0 #7f1d1d' : 'none',
-                          userSelect: 'none',
-                        }}
-                      >
-                        {battleState.turn !== 'player'
-                          ? 'スロー演出＆行動中…'
-                          : isCharging
-                          ? '🔥 離して叩きつけろ！！ 🔥'
-                          : playerCounterReady
-                          ? '🔥 カウンター叩きつけ！！ 🔥'
-                          : '長押しタメ ／ タップで叩きつけ！'}
-                      </button>
-                    </div>
-                  </div>
-                )
-              ) : (
-                <div>
-                  {battleState.resultSummary && (
-                    <div
-                      style={{
-                        backgroundColor: '#f8fafc',
-                        border: '2px solid #cbd5e1',
-                        borderRadius: '10px',
-                        padding: '8px',
-                        marginBottom: '8px',
-                        fontSize: '11px',
-                      }}
-                    >
-                      <div style={{ fontWeight: '900', color: '#16a34a' }}>
-                        獲得したメンコ: {battleState.resultSummary.captured.length}枚
-                        {battleState.resultSummary.captured.length > 0 &&
-                          `（${battleState.resultSummary.captured.map((m) => m.name).join('、')}）`}
-                      </div>
-                      {battleState.resultSummary.storyBonusMenko && (
-                        <div style={{ fontWeight: '900', color: '#d97706', marginTop: '2px' }}>
-                          👑 初回クリア特典「{battleState.resultSummary.storyBonusMenko.name}」ゲットだぜ！
-                        </div>
-                      )}
-                      {battleState.resultSummary.nextStageUnlockedMsg && (
-                        <div style={{ fontWeight: '900', color: '#2563eb', marginTop: '2px' }}>
-                          {battleState.resultSummary.nextStageUnlockedMsg}
-                        </div>
-                      )}
-                      <div style={{ fontWeight: '900', color: '#dc2626', marginTop: '2px' }}>
-                        奪われたメンコ: {battleState.resultSummary.lost.length}枚
-                        {battleState.resultSummary.lost.length > 0 &&
-                          `（${battleState.resultSummary.lost.map((m) => m.name).join('、')}）`}
-                      </div>
-                      {battleState.resultSummary.wasWipedOut && (
-                        <div style={{ color: '#2563eb', fontWeight: '900', marginTop: '3px' }}>
-                          ※所持0枚救済でNo.001ぼんやりフラミンゴを1枚拾ったで！
-                        </div>
-                      )}
-                    </div>
-                  )}
-
-                  <div style={{ display: 'flex', gap: '8px' }}>
-                    <button
-                      onClick={() => setScreen('select_hand')}
-                      style={{
-                        flex: 1,
-                        backgroundColor: '#ea580c',
-                        color: '#fff',
-                        fontSize: '14px',
-                        fontWeight: '900',
-                        padding: '12px',
-                        borderRadius: '10px',
-                      }}
-                    >
-                      もう一度挑む！
-                    </button>
-                    <button
-                      onClick={() => setScreen('home')}
-                      style={{
-                        flex: 1,
-                        backgroundColor: '#1e293b',
-                        color: '#fff',
-                        fontSize: '14px',
-                        fontWeight: '900',
-                        padding: '12px',
-                        borderRadius: '10px',
-                      }}
-                    >
-                      次へ進む（ホーム）
-                    </button>
-                  </div>
+              {/* 新ステージ解放メッセージ */}
+              {battleState.resultSummary.nextStageUnlockedMsg && (
+                <div
+                  style={{
+                    backgroundColor: '#eff6ff',
+                    border: '2px solid #3b82f6',
+                    borderRadius: '10px',
+                    padding: '8px',
+                    fontSize: '12px',
+                    fontWeight: '900',
+                    color: '#1d4ed8',
+                    marginBottom: '10px',
+                  }}
+                >
+                  {battleState.resultSummary.nextStageUnlockedMsg}
                 </div>
               )}
+
+              {/* 相手に奪われたメンコがある場合のみ表示 */}
+              {battleState.resultSummary.lost.length > 0 && (
+                <div
+                  style={{
+                    backgroundColor: '#fef2f2',
+                    border: '1.5px solid #fca5a5',
+                    borderRadius: '10px',
+                    padding: '8px',
+                    fontSize: '11px',
+                    fontWeight: '900',
+                    color: '#dc2626',
+                    marginBottom: '10px',
+                  }}
+                >
+                  奪われたメンコ：{battleState.resultSummary.lost.map((m) => m.name).join('、')}
+                  {battleState.resultSummary.wasWipedOut && (
+                    <div style={{ color: '#2563eb', marginTop: '3px' }}>
+                      ※所持0枚救済でNo.001ぼんやりフラミンゴを1枚拾ったで！
+                    </div>
+                  )}
+                </div>
+              )}
+
+              <div style={{ display: 'flex', gap: '8px', marginBottom: '8px' }}>
+                <button
+                  onClick={() => setScreen('select_hand')}
+                  style={{
+                    flex: 1,
+                    backgroundColor: '#ea580c',
+                    color: '#fff',
+                    fontSize: '14px',
+                    fontWeight: '900',
+                    padding: '12px',
+                    borderRadius: '10px',
+                    boxShadow: '0 3px 0 #9a3412',
+                  }}
+                >
+                  ↻ もう一度挑む！
+                </button>
+                <button
+                  onClick={() => setScreen('home')}
+                  style={{
+                    flex: 1,
+                    backgroundColor: '#dc2626',
+                    color: '#fff',
+                    fontSize: '14px',
+                    fontWeight: '900',
+                    padding: '12px',
+                    borderRadius: '10px',
+                    boxShadow: '0 3px 0 #991b1b',
+                  }}
+                >
+                  次へ進む（ホーム） ▶
+                </button>
+              </div>
+
+              <button
+                onClick={shareLine}
+                style={{
+                  width: '100%',
+                  backgroundColor: '#06c755',
+                  color: '#ffffff',
+                  fontSize: '13px',
+                  fontWeight: '900',
+                  padding: '9px',
+                  borderRadius: '10px',
+                }}
+              >
+                💬 LINEで戦利品を自慢する
+              </button>
             </div>
           )}
 
@@ -3327,7 +3438,7 @@ export default function FlamenkoGame() {
                   onClick={triggerVictorySenryu}
                   style={{ backgroundColor: '#eab308', color: '#18181b', fontWeight: '900', padding: '4px 8px', borderRadius: '4px' }}
                 >
-                  🎬勝利川柳確認
+                  🎬勝利川柳確認(32種)
                 </button>
                 <button
                   onClick={() => {
