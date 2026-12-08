@@ -319,6 +319,19 @@ export default function FlamenkoGame() {
     }
   }, []);
 
+  // 忍者AdMax 広告スクリプトの動的挿入
+  useEffect(() => {
+    const slot = document.getElementById('ad-banner-slot');
+    if (!slot) return;
+    if (slot.querySelector('script')) return;
+
+    slot.innerHTML = '';
+    const script = document.createElement('script');
+    script.src = 'https://adm.shinobi.jp/s/3cd1205cf0c5a1d17195c614c7fc7925';
+    script.async = true;
+    slot.appendChild(script);
+  }, []);
+
   const saveProgress = useCallback((nextInv, nextCoins, nextWins, nextCleared) => {
     const cleaned = {};
     let total = 0;
@@ -3506,25 +3519,21 @@ export default function FlamenkoGame() {
         </div>
       )}
 
-      {/* 下部共通パーツ：広告スペース枠 */}
+      {/* 下部共通パーツ：広告スペース枠（忍者AdMax自動挿入） */}
       <div
         id="ad-banner-slot"
         style={{
           marginTop: '14px',
+          minHeight: '50px',
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'center',
           backgroundColor: '#ffffff',
-          border: '2px dashed #cbd5e1',
           borderRadius: '10px',
-          padding: '14px',
-          textAlign: 'center',
+          padding: '6px',
+          overflow: 'hidden',
         }}
-      >
-        <div style={{ fontSize: '10px', fontWeight: '800', color: '#94a3b8', letterSpacing: '1px' }}>
-          SPONSORED LINK
-        </div>
-        <div style={{ fontSize: '12px', color: '#64748b', marginTop: '2px' }}>
-          広告スペース（SUNミニゲームシリーズ共通枠）
-        </div>
-      </div>
+      />
 
       {/* 下部共通パーツ：SUN ミニゲーム広場への誘導リンク */}
       <div
