@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useState, useEffect, useRef, useCallback } from 'react';
+import Script from 'next/script';
 import { MENKO_LIST, CPU_RIVALS, TRIBES, STORY_CHAPTERS } from './menkoData';
 import { MenkoSVG, drawMenkoCanvas } from './graphics';
 
@@ -317,19 +318,6 @@ export default function FlamenkoGame() {
         }
       } catch (e) {}
     }
-  }, []);
-
-  // 忍者AdMax 広告スクリプトの動的挿入
-  useEffect(() => {
-    const slot = document.getElementById('ad-banner-slot');
-    if (!slot) return;
-    if (slot.querySelector('script')) return;
-
-    slot.innerHTML = '';
-    const script = document.createElement('script');
-    script.src = 'https://adm.shinobi.jp/s/3cd1205cf0c5a1d17195c614c7fc7925';
-    script.async = true;
-    slot.appendChild(script);
   }, []);
 
   const saveProgress = useCallback((nextInv, nextCoins, nextWins, nextCleared) => {
@@ -3519,7 +3507,7 @@ export default function FlamenkoGame() {
         </div>
       )}
 
-      {/* 下部共通パーツ：広告スペース枠（忍者AdMax自動挿入） */}
+      {/* 下部共通パーツ：広告スペース枠（next/script 版） */}
       <div
         id="ad-banner-slot"
         style={{
@@ -3533,7 +3521,13 @@ export default function FlamenkoGame() {
           padding: '6px',
           overflow: 'hidden',
         }}
-      />
+      >
+        <Script
+          id="admax-banner"
+          src="https://adm.shinobi.jp/s/3cd1205cf0c5a1d17195c614c7fc7925"
+          strategy="afterInteractive"
+        />
+      </div>
 
       {/* 下部共通パーツ：SUN ミニゲーム広場への誘導リンク */}
       <div
