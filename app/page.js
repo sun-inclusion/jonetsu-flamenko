@@ -3506,24 +3506,34 @@ export default function FlamenkoGame() {
         </div>
       )}
 
-      {/* 下部共通パーツ：広告スペース枠（HTML直書き再現版） */}
+      {/* 下部共通パーツ：広告スペース枠（確実表示iframe方式） */}
       <div
         id="ad-banner-slot"
         style={{
           marginTop: '14px',
-          minHeight: '50px',
+          minHeight: '54px',
           display: 'flex',
           alignItems: 'center',
           justifyContent: 'center',
           backgroundColor: '#ffffff',
           borderRadius: '10px',
-          padding: '6px',
+          padding: '2px',
           overflow: 'hidden',
         }}
-        dangerouslySetInnerHTML={{
-          __html: `<script src="https://adm.shinobi.jp/s/3cd1205cf0c5a1d17195c614c7fc7925"></script>`,
-        }}
-      />
+      >
+        <iframe
+          title="admax-banner"
+          srcDoc={`<!DOCTYPE html><html><body style="margin:0;padding:0;display:flex;justify-content:center;align-items:center;background:#ffffff;"><script src="https://adm.shinobi.jp/s/3cd1205cf0c5a1d17195c614c7fc7925"></script></body></html>`}
+          style={{
+            width: '320px',
+            height: '50px',
+            border: 'none',
+            overflow: 'hidden',
+          }}
+          scrolling="no"
+        />
+      </div>
+
 
 
       {/* 下部共通パーツ：SUN ミニゲーム広場への誘導リンク */}
